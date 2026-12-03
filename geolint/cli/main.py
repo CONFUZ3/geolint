@@ -783,6 +783,9 @@ def app() -> None:
     p_wizard.add_argument("input", nargs="?", help="Optional file to load on startup")
     p_wizard.set_defaults(func=_cmd_wizard)
 
+    from geolint.raster.cli import add_raster_parser
+    add_raster_parser(subparsers)
+
     args = parser.parse_args()
     if not hasattr(args, "func"):
         from geolint.interactive.repl import run_repl
