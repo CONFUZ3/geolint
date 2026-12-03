@@ -57,6 +57,7 @@ yaml = ["pyyaml>=6.0"]
 fiona = ["fiona>=1.9.0"]
 duckdb = ["duckdb>=0.10.0"]
 cloud = ["fsspec>=2023.0.0", "s3fs>=2023.0.0"]
+postgis = ["sqlalchemy>=2", "psycopg2-binary>=2.9", "geoalchemy2>=0.14"]
 
 [project.urls]
 Homepage = "https://github.com/CONFUZ3/geolint"
