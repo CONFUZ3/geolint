@@ -99,6 +99,9 @@ DEFAULT_SEVERITIES: Dict[str, str] = {
     'raster_consistency_band_count': 'error',
     'raster_consistency_nodata': 'warning',
     'raster_consistency_alignment': 'error',
+    # per-feature exceptions file housekeeping (geolint.core.exceptions)
+    'exception_expired': 'warning',
+    'exception_stale': 'info',
 }
 
 _VALID_SEVERITIES = {'error', 'warning', 'info', 'off'}
