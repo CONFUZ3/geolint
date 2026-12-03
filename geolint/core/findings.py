@@ -125,6 +125,32 @@ def collect_findings(report: Dict, config: Optional[Config] = None) -> List[Dict
         add('coordinate_range', f"{cr.get('out_of_range_count', 0)} out-of-range coordinates",
             cr.get('out_of_range_count', 0), locations=cr.get('sample_indices'))
 
+    # CRS diagnostics
+    crs_group = _sub(report, 'checks', 'crs')
+    ax = _sub(crs_group, 'axis_order_swapped')
+    if ax.get('applicable') and ax.get('swapped'):
+        add('axis_order_swapped',
+            f"coordinates appear to be stored as lat/lon instead of lon/lat "
+            f"(confidence {ax.get('confidence', 0):.2f}); fix with 'geolint fix --swap-axes'",
+            1, locations=ax.get('sample_indices'))
+    um = _sub(crs_group, 'crs_unit_mismatch')
+    if um.get('applicable') and um.get('mismatch'):
+        add('crs_unit_mismatch',
+            f"coordinates look like {um.get('suspected_unit')} but the CRS unit is "
+            f"{um.get('crs_unit')} (confidence {um.get('confidence', 0):.2f})", 1)
+    em = _sub(crs_group, 'crs_extent_mismatch')
+    if em.get('applicable') and em.get('outside_count'):
+        msg = (f"{em.get('outside_count')} features fall outside the area of use of "
+               f"{em.get('crs_name')}")
+        if em.get('likely_cause'):
+            msg += f" (likely caused by {em['likely_cause']})"
+        suggested = [f"EPSG:{s.get('epsg')}" for s in (em.get('suggested_crs') or [])
+                     if s.get('epsg')]
+        if suggested:
+            msg += f"; candidate CRS: {', '.join(suggested[:3])}"
+        add('crs_extent_mismatch', msg, em.get('outside_count'),
+            locations=em.get('sample_indices'))
+
     # Data contract violations
     if config.severity('contract') != 'off':
         for v in report.get('contract', []) or []:

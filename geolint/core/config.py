@@ -47,6 +47,10 @@ DEFAULT_SEVERITIES: Dict[str, str] = {
     # coordinates / spec
     'winding_order': 'warning',
     'coordinate_range': 'error',
+    # CRS diagnostics
+    'axis_order_swapped': 'error',
+    'crs_unit_mismatch': 'warning',
+    'crs_extent_mismatch': 'warning',
     # data contract violations (single bucket)
     'contract': 'error',
     # conformance profile failures

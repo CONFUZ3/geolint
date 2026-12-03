@@ -300,7 +300,7 @@ class TestRunChecks:
     def test_run_checks_structure(self, sample_overlapping_gdf):
         result = run_checks(sample_overlapping_gdf)
 
-        assert set(result.keys()) == {'topology', 'attributes', 'coordinates'}
+        assert {'topology', 'attributes', 'coordinates', 'crs'} <= set(result.keys())
         assert 'duplicate_geometries' in result['topology']
         assert 'overlapping_polygons' in result['topology']
         assert 'slivers' in result['topology']

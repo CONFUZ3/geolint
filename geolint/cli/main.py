@@ -60,6 +60,72 @@ def _print_findings(findings: list, suppressed: int = 0) -> None:
         print(f"  [{f.get('severity', 'warning'):7s}] {f.get('check_id')}: {f.get('message')}")
 
 
+_AXIS_NOTE = " (with axis order normalized for visualization)"
+
+
+def _format_accuracy(op: dict) -> str:
+    if op.get("kind") == "conversion":
+        return "exact"
+    acc = op.get("accuracy_m")
+    return "unknown" if acc is None else f"{acc:g} m"
+
+
+def _format_operation(op: dict) -> str:
+    desc = (op.get("description") or op.get("name") or "").replace(_AXIS_NOTE, "")
+    text = f"{desc} [accuracy: {_format_accuracy(op)}"
+    if op.get("is_ballpark"):
+        text += ", ballpark"
+    return text + f"; {op.get('selection', 'default')}]"
+
+
+def _print_transformations(listing: dict) -> None:
+    aoi = listing.get("area_of_interest")
+    print(f"\nTransformations {listing['source_crs']} -> {listing['target_crs']}"
+          + (f" (area of interest {[round(v, 3) for v in aoi]})" if aoi else "") + ":")
+    entries = listing.get("transformations", [])
+    if not entries:
+        print("  (none found)")
+        return
+    print(f"  {'#':>3}  {'accuracy':>10}  {'kind':14s}  {'grids':8s}  description")
+    for e in entries:
+        grids = "ok" if e.get("grids_available") else "MISSING"
+        if not e.get("grids"):
+            grids = "-" if e.get("selectable") else "MISSING"
+        desc = (e.get("description") or e.get("name") or "").replace(_AXIS_NOTE, "")
+        if not e.get("selectable"):
+            missing = ", ".join(e.get("missing_grids") or [])
+            desc += f" (needs: {missing})" if missing else " (unavailable)"
+        print(f"  {e['index']:>3}  {_format_accuracy(e):>10}  {e.get('kind', ''):14s}  "
+              f"{grids:8s}  {desc}")
+    for note in listing.get("notes", []):
+        print(f"  note: {note}")
+    print("  Use with: geolint fix INPUT -o OUT --target-crs TARGET --transformation N")
+
+
+def _print_crs_details(crs: dict) -> None:
+    if not crs or crs.get("crs") is None:
+        return
+    if crs.get("is_compound"):
+        h = crs.get("horizontal_crs") or {}
+        print(f"  Horizontal CRS: {h.get('name')} (EPSG:{h.get('epsg')})")
+    v = crs.get("vertical_crs")
+    if v:
+        print(f"  Vertical CRS:  {v.get('name')} (EPSG:{v.get('epsg')}, unit: {v.get('unit')})")
+    if crs.get("datum_ensemble"):
+        acc = crs.get("datum_ensemble_accuracy_m")
+        print(f"  Datum:         {crs['datum_ensemble']}"
+              + (f" (ensemble accuracy {acc:g} m)" if acc is not None else ""))
+    elif crs.get("datum"):
+        print(f"  Datum:         {crs['datum']}")
+    if crs.get("is_dynamic"):
+        print(f"  Dynamic CRS:   yes (frame reference epoch {crs.get('frame_reference_epoch')})")
+        print(f"  Coord. epoch:  {crs.get('coordinate_epoch') or 'not recorded'}")
+    elif crs.get("coordinate_epoch") is not None:
+        print(f"  Coord. epoch:  {crs.get('coordinate_epoch')}")
+    for w in crs.get("crs_warnings") or []:
+        print(f"  Warning:       {w}")
+
+
 def _print_conformance(conformance: dict) -> None:
     if not conformance or conformance.get("error"):
         return
@@ -234,9 +300,23 @@ def _cmd_fix(args: argparse.Namespace) -> int:
         if args.assign_crs:
             gdf = gdf.set_crs(args.assign_crs, allow_override=True)
 
+        axis_report = None
+        if getattr(args, "swap_axes", False):
+            from geolint.core.crs_checks import swap_axes
+            gdf, axis_report = swap_axes(gdf)
+
+        transformation = getattr(args, "transformation", None)
+        allow_ballpark = getattr(args, "allow_ballpark", True)
+        if not args.target_crs and (transformation is not None or not allow_ballpark):
+            print("Error: --transformation and --no-ballpark require --target-crs")
+            return 1
+
         transform_report = None
         if args.target_crs:
-            gdf, transform_report = reproject_dataset(gdf, args.target_crs)
+            gdf, transform_report = reproject_dataset(
+                gdf, args.target_crs,
+                transformation=transformation, allow_ballpark=allow_ballpark,
+            )
             if transform_report.get("transformed") is False:
                 print(f"Reprojection failed: {transform_report.get('error')}")
                 return 1
@@ -261,12 +341,18 @@ def _cmd_fix(args: argparse.Namespace) -> int:
             geometry_report=geom_report,
             transform_report=transform_report,
         )
+        if axis_report is not None:
+            full_report["axis_swap"] = axis_report
 
         if args.json:
             print(json.dumps(full_report, indent=2, default=str))
         else:
             print(f"Features written: {len(gdf)}")
             print(f"Output path: {out_path}")
+            if axis_report is not None:
+                print(f"Swapped x/y axes on {axis_report['swapped_features']} features")
+            if transform_report and transform_report.get("transformation_used"):
+                print(f"Transformation: {_format_operation(transform_report['transformation_used'])}")
             print("Geometry operations performed:")
             operations = geom_report.get("operations", [])
             if operations:
@@ -329,6 +415,12 @@ def _cmd_info(args: argparse.Namespace) -> int:
             print(report["errors"][0])
             return 1
 
+        if not remote:
+            from geolint.core.crs_checks import read_coordinate_epoch
+            epoch = read_coordinate_epoch(input_path)
+            if epoch is not None:
+                gdf.attrs["coordinate_epoch"] = epoch
+
         geometry_types = (
             sorted(set(gdf.geom_type.dropna().unique())) if not gdf.empty else []
         )
@@ -346,6 +438,16 @@ def _cmd_info(args: argparse.Namespace) -> int:
             suggestions = infer_crs(gdf)
             info["crs_suggestions"] = suggestions
 
+        listing = None
+        if getattr(args, "transformations", None):
+            if gdf.crs is None:
+                print("Error: --transformations needs an input with a CRS "
+                      "(assign one first with 'geolint fix --assign-crs')")
+                return 1
+            from geolint.core.crs_checks import list_transformations
+            listing = list_transformations(gdf.crs, args.transformations, gdf=gdf)
+            info["transformations"] = listing
+
         if args.json:
             print(json.dumps(info, indent=2, default=str))
         else:
@@ -356,6 +458,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
             print(f"  Geometry types: {', '.join(geometry_types) if geometry_types else '(none)'}")
             print(f"  Bounds:        {info['bounds']}")
             print(f"  CRS:           {info['crs']}")
+            _print_crs_details(info["crs"])
             if args.infer_crs:
                 if suggestions:
                     print("  CRS suggestions:")
@@ -368,6 +471,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
                         )
                 else:
                     print("  CRS already present; nothing to infer.")
+            if listing is not None:
+                _print_transformations(listing)
 
         return 0
     except Exception as exc:
@@ -658,6 +763,26 @@ def app() -> None:
     )
     p_fix.add_argument("--target-crs", help="Reproject to this CRS (e.g. EPSG:3857)")
     p_fix.add_argument(
+        "--swap-axes",
+        action="store_true",
+        default=False,
+        help="Swap x/y of every geometry (fixes data stored as lat/lon); Z is kept",
+    )
+    p_fix.add_argument(
+        "--transformation",
+        default=None,
+        metavar="N|PIPELINE",
+        help=("Datum transformation for --target-crs: an index from "
+              "'geolint info INPUT --transformations TARGET' or a PROJ pipeline string"),
+    )
+    p_fix.add_argument(
+        "--no-ballpark",
+        action="store_false",
+        dest="allow_ballpark",
+        default=True,
+        help="Refuse ballpark-only datum transformations (fail instead)",
+    )
+    p_fix.add_argument(
         "--no-fix-invalid",
         action="store_false",
         dest="fix_invalid",
@@ -735,6 +860,12 @@ def app() -> None:
         "--fast",
         action="store_true",
         help="Use the DuckDB backend for a quick count/bbox (Parquet only)",
+    )
+    p_info.add_argument(
+        "--transformations",
+        default=None,
+        metavar="TARGET_CRS",
+        help="List candidate datum transformations from the input CRS to TARGET_CRS",
     )
     p_info.set_defaults(func=_cmd_info)
 

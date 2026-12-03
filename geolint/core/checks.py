@@ -1130,7 +1130,7 @@ def run_multilayer_checks(
 def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
                force_overlap: bool = False, gap_area_tol: float = 0.0,
                dangle_tolerance: float = 0.0, sliver_area_tol: float = 1e-12,
-               sliver_length_tol: float = 1e-12) -> dict:
+               sliver_length_tol: float = 1e-12, crs_thresholds: dict = None) -> dict:
     """
     Run all quality checks and group results by category.
 
@@ -1144,10 +1144,14 @@ def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
         gap_area_tol: Coverage gaps with area <= this are ignored
         dangle_tolerance: Snap distance for the line-dangle check
         sliver_area_tol / sliver_length_tol: Tolerances for the sliver check
+        crs_thresholds: Optional thresholds for the CRS diagnostics (see
+            geolint.core.crs_checks.CRS_THRESHOLD_DEFAULTS)
 
     Returns:
-        Dictionary grouped into 'topology', 'attributes', and 'coordinates'.
+        Dictionary grouped into 'topology', 'attributes', 'coordinates' and 'crs'.
     """
+    from geolint.core.crs_checks import run_crs_checks
+
     def _safe(func, *args, **kwargs):
         try:
             return func(*args, **kwargs)
@@ -1181,4 +1185,5 @@ def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
             'winding_order': _safe(check_winding_order, gdf),
             'coordinate_range': _safe(check_coordinate_range, gdf),
         },
+        'crs': run_crs_checks(gdf, thresholds=crs_thresholds, safe=_safe),
     }

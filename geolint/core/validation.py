@@ -290,6 +290,7 @@ def _populate_report(report: Dict, gdf: gpd.GeoDataFrame, config=None) -> Dict:
             dangle_tolerance=config.threshold('dangle_tolerance', 0.0),
             sliver_area_tol=config.threshold('sliver_area_tol', 1e-12),
             sliver_length_tol=config.threshold('sliver_length_tol', 1e-12),
+            crs_thresholds=dict(config.thresholds),
         )
     else:
         checks = run_checks(gdf)
