@@ -47,6 +47,15 @@ DEFAULT_SEVERITIES: Dict[str, str] = {
     # coordinates / spec
     'winding_order': 'warning',
     'coordinate_range': 'error',
+    # per-feature geometry quality / precision / Z-M (geolint.core.geom_quality)
+    'spikes': 'warning',
+    'sharp_angles': 'info',
+    'short_segments': 'info',
+    'tiny_parts': 'warning',
+    'small_holes': 'info',
+    'self_touching_rings': 'warning',
+    'excess_precision': 'info',
+    'z_values': 'warning',
     # data contract violations (single bucket)
     'contract': 'error',
     # conformance profile failures

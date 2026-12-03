@@ -56,6 +56,10 @@ def flagged_index_map(gdf: gpd.GeoDataFrame, report: Dict) -> Dict[int, list]:
     mark((coord.get('winding_order') or {}).get('sample_indices'), 'winding_order')
     mark((coord.get('coordinate_range') or {}).get('sample_indices'), 'coordinate_range')
 
+    for gq_id, res in (checks.get('geometry_quality', {}) or {}).items():
+        if isinstance(res, dict):
+            mark(res.get('sample_indices'), gq_id)
+
     return {i: sorted(labels) for i, labels in flagged.items()}
 
 

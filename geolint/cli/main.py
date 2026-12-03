@@ -253,6 +253,16 @@ def _cmd_fix(args: argparse.Namespace) -> int:
             simplify_tolerance=(args.simplify if args.simplify is not None else 0.001),
         )
 
+        from geolint.core.geom_quality import apply_quality_fixes
+        gdf, quality_ops = apply_quality_fixes(
+            gdf, precision=args.precision, force_2d_values=args.force_2d,
+            remove_spike_vertices=args.remove_spikes, small_hole_area=args.remove_small_holes,
+            tiny_part_area=args.remove_tiny_parts, drop_empty=args.remove_empty,
+        )
+        if quality_ops:
+            geom_report["operations"].extend(quality_ops)
+            geom_report["final_count"] = len(gdf)
+
         out_path = save_dataset(gdf, args.output, args.format)
 
         full_report = generate_report(
@@ -700,6 +710,25 @@ def app() -> None:
         type=float,
         default=None,
         help="Simplify geometries with the given tolerance",
+    )
+    p_fix.add_argument(
+        "--precision", type=float, default=None, metavar="GRID",
+        help="Snap coordinates to a grid of this size (CRS units), then re-validate",
+    )
+    p_fix.add_argument(
+        "--force-2d", action="store_true", default=False, help="Drop Z and M values",
+    )
+    p_fix.add_argument(
+        "--remove-spikes", action="store_true", default=False,
+        help="Remove spike vertices from polygon rings and lines",
+    )
+    p_fix.add_argument(
+        "--remove-small-holes", type=float, default=None, metavar="AREA",
+        help="Remove polygon holes with area below AREA (CRS units squared)",
+    )
+    p_fix.add_argument(
+        "--remove-tiny-parts", type=float, default=None, metavar="AREA",
+        help="Remove polygon parts below AREA from multipart features (largest part kept)",
     )
     p_fix.add_argument("--report", help="Optional path to write JSON report")
     p_fix.add_argument(
