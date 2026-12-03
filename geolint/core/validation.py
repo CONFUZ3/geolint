@@ -51,7 +51,7 @@ def _load_remote(url: str) -> gpd.GeoDataFrame:
     return gpd.read_file(to_vsi_path(url))
 
 
-def load_dataset(path: Union[str, Path]) -> gpd.GeoDataFrame:
+def load_dataset(path: Union[str, Path], encoding: str = None) -> gpd.GeoDataFrame:
     """
     Load a geospatial dataset from various formats.
 
@@ -63,6 +63,8 @@ def load_dataset(path: Union[str, Path]) -> gpd.GeoDataFrame:
 
     Args:
         path: Path or URL to the dataset
+        encoding: Optional text encoding override for shapefile attributes
+            (passed to pyogrio); ignored for other formats.
 
     Returns:
         GeoDataFrame containing the loaded data
@@ -82,7 +84,9 @@ def load_dataset(path: Union[str, Path]) -> gpd.GeoDataFrame:
     # Handle different file formats
     suffix = path.suffix.lower()
     if suffix == '.zip':
-        return _load_shapefile_zip(path)
+        return _load_shapefile_zip(path, encoding=encoding)
+    elif suffix == '.shp' and encoding:
+        return gpd.read_file(path, encoding=encoding)
     elif suffix in ['.gpkg', '.geojson']:
         return gpd.read_file(path)
     elif suffix == '.kml':
@@ -125,7 +129,7 @@ def _load_csv(csv_path: Path) -> gpd.GeoDataFrame:
     return gpd.GeoDataFrame(df, geometry=geometry, crs="EPSG:4326")
 
 
-def _load_shapefile_zip(zip_path: Path) -> gpd.GeoDataFrame:
+def _load_shapefile_zip(zip_path: Path, encoding: str = None) -> gpd.GeoDataFrame:
     """
     Load a shapefile from a zip archive.
     
@@ -147,6 +151,8 @@ def _load_shapefile_zip(zip_path: Path) -> gpd.GeoDataFrame:
             raise ValueError("No .shp file found in zip archive")
         
         # Load the shapefile
+        if encoding:
+            return gpd.read_file(shp_files[0], encoding=encoding)
         return gpd.read_file(shp_files[0])
 
 
@@ -535,7 +541,7 @@ def run_multilayer_validation(
 
 
 def run_validation(path: Union[str, Path], *, profile: str = None,
-                   config=None) -> Tuple[Dict, gpd.GeoDataFrame]:
+                   config=None, encoding: str = None) -> Tuple[Dict, gpd.GeoDataFrame]:
     """
     Run comprehensive validation on a geospatial dataset.
 
@@ -547,6 +553,7 @@ def run_validation(path: Union[str, Path], *, profile: str = None,
         config: Optional geolint Config. When given, its thresholds drive the
             checks, its contract is validated, and severity-tagged findings are
             stored under 'findings' / 'findings_summary'.
+        encoding: Optional shapefile text encoding override (see load_dataset).
 
     Returns:
         Tuple of (validation_report, loaded_geodataframe)
@@ -576,7 +583,7 @@ def run_validation(path: Union[str, Path], *, profile: str = None,
 
     try:
         # Load dataset
-        gdf = load_dataset(source)
+        gdf = load_dataset(source, encoding=encoding) if encoding else load_dataset(source)
         if not remote:
             annotate_source_geometry_type(gdf, path_obj)  # detects M dropped on read
         report['validation']['loaded_successfully'] = True
@@ -597,6 +604,9 @@ def run_validation(path: Union[str, Path], *, profile: str = None,
 
         # Validate geometries, run checks, build warnings and status.
         _populate_report(report, gdf, config)
+        if not remote:
+            from geolint.core.attributes import annotate_source_encoding
+            annotate_source_encoding(report, path_obj, encoding)
 
         # Optional spec conformance profile.
         if profile:
@@ -613,7 +623,9 @@ def run_validation(path: Union[str, Path], *, profile: str = None,
         if config is not None:
             if config.contract:
                 from geolint.core.contracts import check_schema_contract
-                report['contract'] = check_schema_contract(gdf, config.contract)
+                report['contract'] = check_schema_contract(
+                    gdf, config.contract,
+                    base_dir=Path(config.source).parent if config.source else None)
             from geolint.core.findings import collect_findings, summarize
             findings = collect_findings(report, config)
             report['findings'] = findings

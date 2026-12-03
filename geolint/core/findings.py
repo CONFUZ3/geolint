@@ -134,6 +134,8 @@ def collect_findings(report: Dict, config: Optional[Config] = None) -> List[Dict
     unsafe = (len(sfn.get('long_names') or []) + len(sfn.get('truncation_collisions') or [])
               + len(sfn.get('non_ascii_names') or []))
     add('shapefile_field_names', f"{unsafe} shapefile-unsafe field names", unsafe)
+    from geolint.core.attributes import add_attribute_findings
+    add_attribute_findings(attr, add)
 
     coord = _sub(report, 'checks', 'coordinates')
     add('winding_order',
@@ -169,7 +171,7 @@ def collect_findings(report: Dict, config: Optional[Config] = None) -> List[Dict
             cid = f"contract.{v.get('rule')}.{v.get('column') or '-'}"
             add(cid, v.get('message', 'contract violation'), v.get('count', 1) or 1,
                 locations=v.get('sample'), fingerprint=cid,
-                severity=config.severity('contract'))
+                severity=v.get('severity') or config.severity('contract'))
 
     # Conformance profile failures (use the profile's own per-check severity).
     if config.severity('conformance') != 'off':

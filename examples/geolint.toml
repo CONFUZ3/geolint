@@ -39,3 +39,56 @@ unique = true
 [[contract.columns]]
 name = "population"
 min = 0
+
+# ---------------------------------------------------------------------------
+# Attribute rules (uncomment to use). See docs/attributes.md.
+# ---------------------------------------------------------------------------
+
+# Cross-field conditional rules. `when` selects rows (omit it to apply the rule
+# to every row); `then` must hold for those rows. Expressions support
+# == != < <= > >=, and / or / not, in [...], not in [...], is null,
+# is not null, arithmetic (+ - * / %) and `backtick quoted` column names.
+# [[contract.rules]]
+# name = "road_width"
+# when = "type == 'road'"
+# then = "width > 0"
+# message = "roads must have a positive width"
+# severity = "warning"          # optional; defaults to the 'contract' severity
+#
+# [[contract.rules]]
+# name = "lanes_fit_width"
+# when = "lanes is not null"
+# then = "width >= lanes * 2.5"
+
+# External lookup table (path relative to this file). CSV/TSV/TXT use
+# `lookup_column` (default: first column); JSON may be a list of values, a list
+# of objects keyed by `lookup_column`, or an object whose keys are the codes.
+# [[contract.columns]]
+# name = "road_class"
+# lookup = "codes/road_classes.csv"
+# lookup_column = "code"
+
+# Coded value domain: the keys are the valid codes.
+# [[contract.columns]]
+# name = "landuse"
+# domain = {1 = "Residential", 2 = "Commercial", 3 = "Industrial"}
+
+# Date/time validation (string or datetime columns). Without `date_format`,
+# strings must be ISO 8601. Unparseable values are violations.
+# [[contract.columns]]
+# name = "survey_date"
+# date_format = "%d/%m/%Y"
+# min_date = 1990-01-01
+# max_date = "2030-12-31"
+# not_future = true
+
+# Text length in characters (the shapefile DBF byte limit is checked
+# separately by the `field_length_limits` check).
+# [[contract.columns]]
+# name = "label"
+# max_length = 80
+
+# Severities for the attribute checks that always run. Add these keys to the
+# [severity] table at the top of this file:
+#   field_length_limits = "error"   # text > 254 bytes / numbers > 18 digits
+#   text_encoding = "warning"       # mojibake, U+FFFD, shapefile without .cpg

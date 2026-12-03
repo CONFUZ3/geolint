@@ -144,6 +144,19 @@ def _print_multilayer(report: dict) -> None:
         print(format_rule_line(res))
 
 
+def _print_shapefile_export(export_info: dict) -> None:
+    if export_info.get("format") != "shp":
+        return
+    print(f"Shapefile encoding: {export_info.get('encoding')} (.cpg written)")
+    renamed = export_info.get("renamed_fields") or {}
+    if renamed:
+        print("Field names changed for the 10-character DBF limit:")
+        for old, new in renamed.items():
+            print(f"  {old} -> {new}")
+        if export_info.get("fieldmap_file"):
+            print(f"  (map saved as {export_info['fieldmap_file']} inside the zip)")
+
+
 def _cmd_validate(args: argparse.Namespace) -> int:
     from geolint.core.validation import is_remote
 
@@ -163,7 +176,8 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         config = load_config(Path(args.config) if args.config else None)
 
         source = args.input if remote else input_path
-        report, gdf = run_validation(source, profile=args.profile, config=config)
+        enc_kw = {"encoding": args.encoding} if getattr(args, "encoding", None) else {}
+        report, gdf = run_validation(source, profile=args.profile, config=config, **enc_kw)
         crs_info = get_crs_info(gdf) if (not gdf.empty and gdf.crs is not None) else None
         full_report = generate_report(report, crs_info=crs_info)
 
@@ -294,7 +308,8 @@ def _cmd_fix(args: argparse.Namespace) -> int:
         print(f"Error: input not found: {input_path}")
         return 1
     try:
-        report, gdf = run_validation(input_path)
+        enc_kw = {"encoding": args.encoding} if getattr(args, "encoding", None) else {}
+        report, gdf = run_validation(input_path, **enc_kw)
         if gdf.empty and report.get("errors"):
             print(report["errors"][0])
             return 1
@@ -331,7 +346,8 @@ def _cmd_fix(args: argparse.Namespace) -> int:
             geom_report["operations"].extend(quality_ops)
             geom_report["final_count"] = len(gdf)
 
-        out_path = save_dataset(gdf, args.output, args.format)
+        export_info = {}
+        out_path = save_dataset(gdf, args.output, args.format, export_info=export_info)
 
         full_report = generate_report(
             report,
@@ -339,6 +355,8 @@ def _cmd_fix(args: argparse.Namespace) -> int:
             geometry_report=geom_report,
             transform_report=transform_report,
         )
+        if export_info.get("format") == "shp":
+            full_report["shapefile_export"] = export_info
 
         if args.json:
             print(json.dumps(full_report, indent=2, default=str))
@@ -352,6 +370,7 @@ def _cmd_fix(args: argparse.Namespace) -> int:
                     print(f"  - {op}")
             else:
                 print("  (none)")
+            _print_shapefile_export(export_info)
 
         if args.report:
             save_report(full_report, Path(args.report))
@@ -402,7 +421,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
 
     source = args.input if remote else input_path
     try:
-        report, gdf = run_validation(source)
+        enc_kw = {"encoding": args.encoding} if getattr(args, "encoding", None) else {}
+        report, gdf = run_validation(source, **enc_kw)
         if gdf.empty and report.get("errors"):
             print(report["errors"][0])
             return 1
@@ -418,6 +438,8 @@ def _cmd_info(args: argparse.Namespace) -> int:
             "bounds": list(gdf.total_bounds) if not gdf.empty else None,
             "crs": get_crs_info(gdf),
         }
+        from geolint.core.attributes import detect_encoding
+        info["encoding"] = detect_encoding(source, override=getattr(args, "encoding", None))
 
         suggestions = None
         if args.infer_crs:
@@ -434,6 +456,16 @@ def _cmd_info(args: argparse.Namespace) -> int:
             print(f"  Geometry types: {', '.join(geometry_types) if geometry_types else '(none)'}")
             print(f"  Bounds:        {info['bounds']}")
             print(f"  CRS:           {info['crs']}")
+            enc = info["encoding"]
+            print(f"  Encoding:      {enc.get('effective_encoding') or 'unknown'}"
+                  f" (source: {enc.get('encoding_source')})")
+            if enc.get("format") == "shapefile":
+                cpg = enc.get("cpg_encoding") if enc.get("cpg_present") else "(missing)"
+                print(f"    .cpg:        {cpg}")
+                ldid = enc.get("dbf_language_driver_hex") or "(unreadable)"
+                if enc.get("ldid_encoding"):
+                    ldid += f" ({enc['ldid_encoding']})"
+                print(f"    DBF LDID:    {ldid}")
             if args.infer_crs:
                 if suggestions:
                     print("  CRS suggestions:")
@@ -824,6 +856,12 @@ def app() -> None:
         default=False,
         help="Run checks past the feature-count safety caps",
     )
+    p_validate.add_argument(
+        "--encoding",
+        default=None,
+        metavar="ENC",
+        help="Text encoding override for shapefile attributes (e.g. UTF-8, CP1252)",
+    )
     p_validate.set_defaults(func=_cmd_validate)
 
     p_fix = subparsers.add_parser(
@@ -912,6 +950,12 @@ def app() -> None:
         action="store_true",
         help="Print machine-readable JSON report to stdout",
     )
+    p_fix.add_argument(
+        "--encoding",
+        default=None,
+        metavar="ENC",
+        help="Text encoding override for shapefile attributes (e.g. UTF-8, CP1252)",
+    )
     p_fix.set_defaults(func=_cmd_fix)
 
     p_info = subparsers.add_parser(
@@ -940,6 +984,12 @@ def app() -> None:
         "--fast",
         action="store_true",
         help="Use the DuckDB backend for a quick count/bbox (Parquet only)",
+    )
+    p_info.add_argument(
+        "--encoding",
+        default=None,
+        metavar="ENC",
+        help="Text encoding override for shapefile attributes (e.g. UTF-8, CP1252)",
     )
     p_info.set_defaults(func=_cmd_info)
 

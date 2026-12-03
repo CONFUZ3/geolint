@@ -3,7 +3,8 @@ Data contract validation (the spatial equivalent of a schema/type check).
 
 A contract declares expectations about a dataset: required columns, dtypes,
 expected geometry type / CRS / bounds, and per-column rules (nullability,
-uniqueness, ranges, enums, regex). ``check_schema_contract`` returns a list of
+uniqueness, ranges, enums, regex, lookup tables, coded domains, dates, text
+length) plus cross-field ``rules``. ``check_schema_contract`` returns a list of
 structured violations.
 """
 
@@ -13,6 +14,8 @@ from typing import Dict, List
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+
+from geolint.core.attributes import check_column_extensions, check_cross_field_rules
 
 _MAX_SAMPLE = 20
 
@@ -38,13 +41,15 @@ def _violation(rule, column, message, count=0, sample=None):
     }
 
 
-def check_schema_contract(gdf: gpd.GeoDataFrame, contract: Dict) -> List[Dict]:
+def check_schema_contract(gdf: gpd.GeoDataFrame, contract: Dict, base_dir=None) -> List[Dict]:
     """
     Validate a GeoDataFrame against a data contract.
 
     Args:
         gdf: GeoDataFrame to check.
         contract: Contract spec (see module docstring / README).
+        base_dir: Directory that relative ``lookup`` paths resolve against
+            (normally the config file's directory; cwd when None).
 
     Returns:
         List of violation dicts: {rule, column, message, count, sample}.
@@ -175,5 +180,11 @@ def check_schema_contract(gdf: gpd.GeoDataFrame, contract: Dict) -> List[Dict]:
             n = int(len(bad))
             if n > 0:
                 violations.append(_violation('regex', col, f"{n} values in '{col}' do not match /{spec['regex']}/", n))
+
+        # Extended rules: lookup, domain, dates, max_length (geolint.core.attributes).
+        violations.extend(check_column_extensions(series, col, spec, base_dir=base_dir))
+
+    # Cross-field conditional rules ([[contract.rules]]).
+    violations.extend(check_cross_field_rules(gdf, contract.get('rules') or []))
 
     return violations
