@@ -783,6 +783,10 @@ def app() -> None:
     p_wizard.add_argument("input", nargs="?", help="Optional file to load on startup")
     p_wizard.set_defaults(func=_cmd_wizard)
 
+    # Dataset comparison commands: diff, quality, edgematch.
+    from geolint.cli.compare import add_compare_parsers
+    add_compare_parsers(subparsers)
+
     args = parser.parse_args()
     if not hasattr(args, "func"):
         from geolint.interactive.repl import run_repl
