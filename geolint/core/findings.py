@@ -104,6 +104,26 @@ def collect_findings(report: Dict, config: Optional[Config] = None) -> List[Dict
     pn = _sub(topo, 'lines', 'pseudo_nodes')
     add('pseudo_nodes', f"{pn.get('pseudo_node_count', 0)} pseudo-nodes", pn.get('pseudo_node_count', 0))
 
+    # Line network analysis.
+    nc = _sub(topo, 'network', 'connectivity')
+    if nc.get('applicable') and not nc.get('skipped', False):
+        add('network_disconnected',
+            f"{nc.get('disconnected_feature_count', 0)} line features outside the largest "
+            f"of {nc.get('component_count', 0)} network components",
+            nc.get('disconnected_feature_count', 0), locations=nc.get('sample_indices'))
+    nd = _sub(topo, 'network', 'direction')
+    if nd.get('applicable') and not nd.get('skipped', False):
+        add('network_direction',
+            f"{nd.get('flip_count', 0)} flow direction flips at degree-2 nodes",
+            nd.get('flip_count', 0), locations=nd.get('sample_indices'))
+
+    # Topology rules (multi-layer reports).
+    inter_checks = _sub(report, 'inter_layer', 'checks')
+    if inter_checks:
+        from geolint.core.topology_rules import iter_rule_findings
+        for cid, msg, cnt, locs, fp, sev in iter_rule_findings(inter_checks):
+            add(cid, msg, cnt, locations=locs, fingerprint=fp, severity=sev)
+
     attr = _sub(report, 'checks', 'attributes')
     iu = _sub(attr, 'id_uniqueness')
     add('id_uniqueness', f"{iu.get('duplicate_count', 0)} duplicate id values in '{iu.get('id_column')}'",

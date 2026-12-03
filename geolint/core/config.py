@@ -11,7 +11,7 @@ supported when ``PyYAML`` is installed.
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 try:  # Python 3.11+
     import tomllib as _toml
@@ -60,6 +60,17 @@ DEFAULT_SEVERITIES: Dict[str, str] = {
     'contract': 'error',
     # conformance profile failures
     'conformance': 'error',
+    # line network analysis
+    'network_disconnected': 'warning',
+    'network_direction': 'info',
+    # topology rules (CLI rule flags / [[topology_rules]])
+    'rule.must_not_intersect': 'error',
+    'rule.must_be_inside': 'error',
+    'rule.boundary_must_be_covered_by': 'error',
+    'rule.point_covered_by_line': 'error',
+    'rule.endpoint_covered_by': 'error',
+    'rule.must_not_self_overlap': 'error',
+    'rule.must_be_single_part': 'error',
 }
 
 _VALID_SEVERITIES = {'error', 'warning', 'info', 'off'}
@@ -78,6 +89,7 @@ class Config:
     thresholds: Dict[str, float] = field(default_factory=dict)
     contract: Optional[Dict] = None
     source: Optional[str] = None
+    topology_rules: List[Dict] = field(default_factory=list)
 
     def severity(self, check_id: str) -> str:
         """Return the configured severity for a check id (built-in default otherwise)."""
@@ -134,7 +146,23 @@ def _build_config(data: Dict, source: Optional[str]) -> Config:
         thresholds=thresholds,
         contract=contract,
         source=source,
+        topology_rules=_parse_topology_rules(data.get('topology_rules')),
     )
+
+
+def _parse_topology_rules(raw) -> List[Dict]:
+    """Validate ``[[topology_rules]]`` tables into normalized rule specs."""
+    if not raw:
+        return []
+    if isinstance(raw, dict):
+        raw = [raw]
+    if not isinstance(raw, list):
+        raise ValueError("topology_rules must be a list of tables ([[topology_rules]])")
+    from geolint.core.topology_rules import normalize_rule_spec
+    return [
+        normalize_rule_spec(item, where=f"topology_rules[{i}]", source='config')
+        for i, item in enumerate(raw)
+    ]
 
 
 def discover_config_path(start: Optional[Path] = None) -> Optional[Path]:

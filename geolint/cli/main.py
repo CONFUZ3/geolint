@@ -27,10 +27,50 @@ def _parse_pairs(items):
     return pairs
 
 
+_RULE_FLAG_DESTS = (
+    "must_not_intersect",
+    "must_be_inside",
+    "boundary_must_be_covered_by",
+    "point_covered_by_line",
+    "endpoint_covered_by",
+)
+
+
+def _cli_rule_specs(args: argparse.Namespace) -> list:
+    """Topology rule specs declared with the repeatable A:B rule flags."""
+    from geolint.core.topology_rules import specs_from_pairs
+    tolerance = getattr(args, "rule_tolerance", 0.0) or 0.0
+    specs = []
+    for dest in _RULE_FLAG_DESTS:
+        specs += specs_from_pairs(dest, _parse_pairs(getattr(args, dest, None)),
+                                  tolerance=tolerance)
+    return specs
+
+
+def _config_rules_apply(args: argparse.Namespace, input_path: Path) -> bool:
+    """True when a [[topology_rules]] entry in the config names only loadable layers."""
+    try:
+        from geolint.core.config import load_config
+        from geolint.core.topology_rules import rule_layers
+        from geolint.core.validation import list_layers
+        config = load_config(Path(args.config) if args.config else None)
+        if not config.topology_rules:
+            return False
+        available = set(args.layer) if args.layer else set(list_layers(input_path))
+        available |= {Path(p).stem for p in (args.against or [])}
+        return any(set(rule_layers(spec)) <= available for spec in config.topology_rules)
+    except Exception:
+        return False
+
+
 def _multilayer_requested(args: argparse.Namespace, input_path: Path) -> bool:
     """True when multi-layer validation is explicitly requested or auto-detected."""
     if (args.against or args.must_not_overlap or args.must_be_covered_by
             or args.coverage_gaps or args.coverage_gaps_all or args.layer):
+        return True
+    if any(getattr(args, dest, None) for dest in _RULE_FLAG_DESTS):
+        return True
+    if _config_rules_apply(args, input_path):
         return True
     if input_path.suffix.lower() in (".gpkg", ".sqlite", ".gdb"):
         try:
@@ -99,6 +139,9 @@ def _print_multilayer(report: dict) -> None:
             print(f"  covered-by [{label}]: error - {res['error']}")
         else:
             print(f"  covered-by [{label}]: {res.get('uncovered_count', 0)} uncovered")
+    from geolint.core.topology_rules import format_rule_line, rule_results
+    for res in rule_results(checks):
+        print(format_rule_line(res))
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
@@ -196,7 +239,12 @@ def _cmd_validate_multilayer(args: argparse.Namespace, input_path: Path) -> int:
         coverage_layers = None if args.coverage_gaps_all else (args.coverage_gaps or [])
         inputs = ([str(input_path)] + list(args.against)) if args.against else input_path
 
-        report, _ = run_multilayer_validation(
+        from geolint.core.config import load_config
+        from geolint.core.findings import apply_baseline, exit_code, load_baseline
+        config = load_config(Path(args.config) if args.config else None)
+        rule_specs = _cli_rule_specs(args)
+
+        report, aligned = run_multilayer_validation(
             inputs,
             layers=args.layer,
             crs_policy=args.crs_policy,
@@ -205,15 +253,35 @@ def _cmd_validate_multilayer(args: argparse.Namespace, input_path: Path) -> int:
             must_not_overlap=_parse_pairs(args.must_not_overlap),
             must_be_covered_by=_parse_pairs(args.must_be_covered_by),
             force=args.force,
+            topology_rules=rule_specs,
+            config=config if (rule_specs or config.topology_rules) else None,
         )
+
+        findings = report.get("findings", [])
+        suppressed = 0
+        if args.baseline and findings:
+            findings, suppressed = apply_baseline(findings, load_baseline(args.baseline))
 
         if args.json:
             print(json.dumps(report, indent=2, default=str))
         else:
             _print_multilayer(report)
+            if "findings" in report:
+                _print_findings(findings, suppressed)
         if args.report:
             save_report(report, Path(args.report))
             print(f"Report written to {Path(args.report)}")
+        if args.error_layer:
+            from geolint.core.topology_rules import write_rule_error_layer
+            crs = next((g.crs for g in aligned.values() if g.crs is not None), None)
+            checks = report.get("inter_layer", {}).get("checks", {})
+            written = write_rule_error_layer(checks, args.error_layer, crs=crs, config=config)
+            if not args.json:
+                print(f"Error layer written to {written}")
+
+        gate = (config.source is not None) or args.strict
+        if gate and findings:
+            return exit_code(findings, strict=args.strict)
         return 0
     except Exception as exc:
         print(f"Validation failed: {exc}")
@@ -452,6 +520,94 @@ def _cmd_batch(args: argparse.Namespace) -> int:
         return 1
 
 
+def _print_network(result: dict, name: str) -> None:
+    conn = result.get("connectivity", {})
+    direc = result.get("direction", {})
+    dangles = result.get("dangles", {})
+    print(f"Network analysis: {name}")
+    print(f"  Line features: {conn.get('line_feature_count', 0)}")
+    print(f"  Edges (line parts): {conn.get('edge_count', 0)}")
+    print(f"  Nodes: {conn.get('node_count', 0)}")
+    tol = conn.get("tolerance", 0.0)
+    print(f"  Snap tolerance: {tol:g}"
+          + (" (crossings connect)" if conn.get("use_intersections") else ""))
+    print(f"  Connected components: {conn.get('component_count', 0)}")
+    for comp in conn.get("components", [])[:10]:
+        print(f"    #{comp['rank']}: {comp['edges']} edges, {comp['features']} features, "
+              f"length {comp['length']:.6g}")
+    if conn.get("component_count", 0) > 10:
+        print(f"    ... {conn['component_count'] - 10} more")
+    print(f"  Features outside the largest component: "
+          f"{conn.get('disconnected_feature_count', 0)}")
+    print(f"  Dangling endpoints: {dangles.get('dangle_count', 0)}")
+    hist = conn.get("degree_histogram", {})
+    if hist:
+        print("  Node degree histogram: "
+              + ", ".join(f"{k}: {v}" for k, v in hist.items()))
+    if direc.get("enabled"):
+        print(f"  Direction flips: {direc.get('flip_count', 0)} "
+              f"(head-to-head {direc.get('head_to_head', 0)}, "
+              f"tail-to-tail {direc.get('tail_to_tail', 0)}) at "
+              f"{direc.get('degree2_node_count', 0)} degree-2 nodes")
+        for node in direc.get("sample_nodes", [])[:5]:
+            print(f"    {node['kind']} at {node['coord']} features {node['feature_indices']}")
+
+
+def _cmd_network(args: argparse.Namespace) -> int:
+    from geolint.core.network import (
+        network_report,
+        strip_full_lists,
+        write_network_error_layer,
+    )
+    from geolint.core.validation import is_remote, load_dataset
+
+    remote = is_remote(args.input)
+    input_path = Path(args.input)
+    if not remote and not input_path.exists():
+        print(f"Error: input not found: {input_path}")
+        return 1
+    if args.tolerance < 0:
+        print("Error: --tolerance must be >= 0")
+        return 1
+    try:
+        gdf = load_dataset(args.input if remote else input_path)
+        gdf = gdf.reset_index(drop=True)
+        result = network_report(
+            gdf, tolerance=args.tolerance, use_intersections=args.intersections,
+            check_direction=args.direction, force=args.force,
+        )
+        conn = result["connectivity"]
+        if not conn.get("applicable"):
+            msg = conn.get("reason") or "no line features"
+            if args.json:
+                print(json.dumps({"error": msg, **strip_full_lists(result)},
+                                 indent=2, default=str))
+            else:
+                print(f"Network analysis not applicable: {msg}")
+            return 1
+        if conn.get("skipped"):
+            msg = "line feature cap exceeded (use --force)"
+            if args.json:
+                print(json.dumps({"error": msg, **strip_full_lists(result)},
+                                 indent=2, default=str))
+            else:
+                print(f"Network analysis skipped: {msg}")
+            return 1
+
+        if args.json:
+            print(json.dumps(strip_full_lists(result), indent=2, default=str))
+        else:
+            _print_network(result, input_path.name)
+        if args.error_layer:
+            written = write_network_error_layer(gdf, result, args.error_layer)
+            if not args.json:
+                print(f"Error layer written to {written}")
+        return 0
+    except Exception as exc:
+        print(f"Network analysis failed: {exc}")
+        return 1
+
+
 def _cmd_web(args: argparse.Namespace) -> int:
     import importlib.util
 
@@ -617,6 +773,26 @@ def app() -> None:
         default=None,
         metavar="A:B",
         help="Assert layer A is covered by layer B (repeatable)",
+    )
+    # Topology rules (repeatable A:B; any of them switches to multi-layer mode).
+    for flag, helptext in (
+        ("--must-not-intersect", "Assert features of A do not intersect B (A:A checks one layer)"),
+        ("--must-be-inside", "Assert features of A lie properly inside polygons of B"),
+        ("--boundary-must-be-covered-by",
+         "Assert polygon boundaries of A are covered by lines or polygon edges of B"),
+        ("--point-covered-by-line", "Assert points of A lie on lines of B"),
+        ("--endpoint-covered-by", "Assert line endpoints of A are covered by points of B"),
+    ):
+        p_validate.add_argument(
+            flag, action="append", default=None, metavar="A:B",
+            help=f"{helptext} (repeatable)",
+        )
+    p_validate.add_argument(
+        "--rule-tolerance",
+        type=float,
+        default=0.0,
+        metavar="T",
+        help="Tolerance (layer CRS units) for the topology rule flags (default: 0)",
     )
     p_validate.add_argument(
         "--coverage-gaps",
@@ -800,6 +976,35 @@ def app() -> None:
     )
     p_batch.add_argument("--report", help="Optional path to write JSON batch report")
     p_batch.set_defaults(func=_cmd_batch)
+
+    p_network = subparsers.add_parser(
+        "network", help="Analyse the connectivity and flow direction of a line layer"
+    )
+    p_network.add_argument("input", help="Path to a line dataset")
+    p_network.add_argument(
+        "--tolerance", type=float, default=0.0, metavar="T",
+        help="Snap distance for joining endpoints into one node (default: 0)",
+    )
+    p_network.add_argument(
+        "--intersections", action="store_true", default=False,
+        help="Also treat lines that cross or touch away from endpoints as connected",
+    )
+    p_network.add_argument(
+        "--no-direction", action="store_false", dest="direction", default=True,
+        help="Skip the flow direction check",
+    )
+    p_network.add_argument(
+        "--json", action="store_true", help="Print machine-readable JSON to stdout",
+    )
+    p_network.add_argument(
+        "--error-layer", default=None, metavar="PATH",
+        help="Write disconnected, direction-flip and dangle features as GeoJSON",
+    )
+    p_network.add_argument(
+        "--force", action="store_true", default=False,
+        help="Run past the line feature-count safety cap",
+    )
+    p_network.set_defaults(func=_cmd_network)
 
     p_web = subparsers.add_parser("web", help="Launch the Streamlit web UI")
     p_web.set_defaults(func=_cmd_web)
