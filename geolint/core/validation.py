@@ -290,6 +290,9 @@ def _populate_report(report: Dict, gdf: gpd.GeoDataFrame, config=None) -> Dict:
             dangle_tolerance=config.threshold('dangle_tolerance', 0.0),
             sliver_area_tol=config.threshold('sliver_area_tol', 1e-12),
             sliver_length_tol=config.threshold('sliver_length_tol', 1e-12),
+            network_tolerance=config.threshold('network_tolerance', 0.0),
+            network_intersections=bool(config.threshold('network_intersections', False)),
+            network_direction=bool(config.threshold('network_direction', True)),
         )
     else:
         checks = run_checks(gdf)
@@ -469,10 +472,17 @@ def run_multilayer_validation(
     must_not_overlap=None,
     must_be_covered_by=None,
     force: bool = False,
+    topology_rules=None,
+    config=None,
 ) -> Tuple[Dict, Dict[str, gpd.GeoDataFrame]]:
     """
     Load multiple layers, validate each individually, align their CRS, and run
     inter-layer / coverage checks.
+
+    ``topology_rules`` is a list of rule specs (see geolint.core.topology_rules);
+    the ``[[topology_rules]]`` declared in ``config`` are appended to it. When
+    rules run or a config is given, severity-tagged findings for the rules are
+    stored under 'findings' / 'findings_summary'.
 
     Returns:
         Tuple of (multilayer_report, aligned_layer_mapping).
@@ -484,6 +494,7 @@ def run_multilayer_validation(
     from geolint.core.transform import align_layers_crs
 
     layer_map = load_layers(inputs, layers=layers)
+    all_rules = list(topology_rules or []) + list(getattr(config, 'topology_rules', None) or [])
 
     per_layer_reports: Dict[str, Dict] = {}
     for name, gdf in layer_map.items():
@@ -507,11 +518,17 @@ def run_multilayer_validation(
             must_not_overlap=must_not_overlap,
             must_be_covered_by=must_be_covered_by,
             force=force,
+            topology_rules=all_rules,
         )
     else:
         inter_results = {}
 
     report = generate_multilayer_report(per_layer_reports, inter_results, crs_alignment)
+    if all_rules or config is not None:
+        from geolint.core.findings import collect_findings, summarize
+        findings = collect_findings(report, config)
+        report['findings'] = findings
+        report['findings_summary'] = summarize(findings)
     return report, aligned
 
 

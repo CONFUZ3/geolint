@@ -1054,6 +1054,7 @@ def run_multilayer_checks(
     must_not_overlap=None,
     must_be_covered_by=None,
     force: bool = False,
+    topology_rules=None,
 ) -> dict:
     """
     Run inter-layer and coverage checks across a mapping of layers.
@@ -1068,9 +1069,12 @@ def run_multilayer_checks(
         must_not_overlap: Iterable of (name_a, name_b) overlap rules.
         must_be_covered_by: Iterable of (name_a, name_b) coverage rules.
         force: Force checks past the feature caps.
+        topology_rules: Iterable of rule specs ({rule, a, b, tolerance, ...});
+            see geolint.core.topology_rules. Results go under one key per rule.
 
     Returns:
-        Dictionary with 'coverage_gaps', 'must_not_overlap', 'must_be_covered_by'.
+        Dictionary with 'coverage_gaps', 'must_not_overlap', 'must_be_covered_by'
+        and one list per topology rule name (e.g. 'must_not_intersect').
     """
     def _safe(func, *args, **kwargs):
         try:
@@ -1120,17 +1124,29 @@ def run_multilayer_checks(
                       name_a=a, name_b=b, force=force)
             )
 
+    from geolint.core.topology_rules import run_topology_rules
+    rule_results = run_topology_rules(layers, topology_rules or [], force=force)
+
     return {
         'coverage_gaps': coverage_results,
         'must_not_overlap': overlap_results,
         'must_be_covered_by': covered_results,
+        **rule_results,
     }
+
+
+def _network_checks(gdf, **kwargs):
+    """Line network connectivity/direction checks (see geolint.core.network)."""
+    from geolint.core.network import check_network
+    return check_network(gdf, **kwargs)
 
 
 def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
                force_overlap: bool = False, gap_area_tol: float = 0.0,
                dangle_tolerance: float = 0.0, sliver_area_tol: float = 1e-12,
-               sliver_length_tol: float = 1e-12) -> dict:
+               sliver_length_tol: float = 1e-12, network_tolerance: float = 0.0,
+               network_intersections: bool = False,
+               network_direction: bool = True) -> dict:
     """
     Run all quality checks and group results by category.
 
@@ -1144,6 +1160,9 @@ def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
         gap_area_tol: Coverage gaps with area <= this are ignored
         dangle_tolerance: Snap distance for the line-dangle check
         sliver_area_tol / sliver_length_tol: Tolerances for the sliver check
+        network_tolerance: Endpoint snap distance for the network checks
+        network_intersections: Treat crossing lines as connected in the network
+        network_direction: Run the network flow direction check
 
     Returns:
         Dictionary grouped into 'topology', 'attributes', and 'coordinates'.
@@ -1171,6 +1190,9 @@ def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
                 'self_intersections': _safe(check_line_self_intersections, gdf),
                 'pseudo_nodes': _safe(check_pseudo_nodes, gdf, force=force_overlap),
             },
+            'network': _safe(_network_checks, gdf, tolerance=network_tolerance,
+                             use_intersections=network_intersections,
+                             check_direction=network_direction, force=force_overlap),
         },
         'attributes': {
             'id_uniqueness': _safe(check_id_uniqueness, gdf, id_column=id_column),
