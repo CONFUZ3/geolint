@@ -220,10 +220,68 @@ def _cmd_validate_multilayer(args: argparse.Namespace, input_path: Path) -> int:
         return 1
 
 
+def _validate_repair_args(args: argparse.Namespace):
+    """Return an error message for inconsistent topology repair flags, or None."""
+    if getattr(args, "snap_to", None) and getattr(args, "snap_to_tolerance", None) is None:
+        return "--snap-to requires --snap-to-tolerance"
+    if getattr(args, "snap_to_tolerance", None) is not None and not getattr(args, "snap_to", None):
+        return "--snap-to-tolerance requires --snap-to"
+    if getattr(args, "max_gap_area", None) is not None and not getattr(args, "clean_coverage", False):
+        return "--max-gap-area requires --clean-coverage"
+    snap_to = getattr(args, "snap_to", None)
+    if snap_to:
+        from geolint.core.validation import is_remote
+
+        if not is_remote(snap_to) and not Path(snap_to).exists():
+            return f"--snap-to reference not found: {snap_to}"
+    return None
+
+
+def _apply_repairs(gdf, geom_report: dict, args: argparse.Namespace):
+    """Run the topology repairs requested on the fix command line (geolint.core.repair)."""
+    wanted = (
+        getattr(args, "snap_to", None)
+        or getattr(args, "snap", None) is not None
+        or getattr(args, "fix_dangles", None) is not None
+        or getattr(args, "clean_coverage", False)
+        or getattr(args, "coverage_simplify", None) is not None
+    )
+    if not wanted:
+        return gdf, geom_report
+    from geolint.core.geometry import get_geometry_bounds, validate_geometry_types
+    from geolint.core.repair import run_repairs
+    from geolint.core.validation import load_dataset
+
+    reference = load_dataset(args.snap_to) if getattr(args, "snap_to", None) else None
+    gdf, repair_ops = run_repairs(
+        gdf,
+        snap_to=reference,
+        snap_to_tolerance=getattr(args, "snap_to_tolerance", None),
+        snap=getattr(args, "snap", None),
+        dangles=getattr(args, "fix_dangles", None),
+        clean=getattr(args, "clean_coverage", False),
+        max_gap_area=getattr(args, "max_gap_area", None),
+        simplify_coverage=getattr(args, "coverage_simplify", None),
+    )
+    geom_report = dict(geom_report)
+    geom_report["operations"] = list(geom_report.get("operations", [])) + repair_ops
+    geom_report["final_count"] = len(gdf)
+    geom_report["total_removed"] = geom_report.get("total_removed", 0) + sum(
+        op.get("features_removed", 0) for op in repair_ops
+    )
+    geom_report["geometry_types"] = validate_geometry_types(gdf)
+    geom_report["bounds"] = get_geometry_bounds(gdf)
+    return gdf, geom_report
+
+
 def _cmd_fix(args: argparse.Namespace) -> int:
     input_path = Path(args.input)
     if not input_path.exists():
         print(f"Error: input not found: {input_path}")
+        return 1
+    repair_error = _validate_repair_args(args)
+    if repair_error:
+        print(f"Error: {repair_error}")
         return 1
     try:
         report, gdf = run_validation(input_path)
@@ -252,6 +310,8 @@ def _cmd_fix(args: argparse.Namespace) -> int:
             simplify=(args.simplify is not None),
             simplify_tolerance=(args.simplify if args.simplify is not None else 0.001),
         )
+
+        gdf, geom_report = _apply_repairs(gdf, geom_report, args)
 
         out_path = save_dataset(gdf, args.output, args.format)
 
@@ -700,6 +760,53 @@ def app() -> None:
         type=float,
         default=None,
         help="Simplify geometries with the given tolerance",
+    )
+    p_fix.add_argument(
+        "--snap",
+        type=float,
+        default=None,
+        metavar="TOL",
+        help="Snap vertices of all features to each other within TOL (CRS units)",
+    )
+    p_fix.add_argument(
+        "--snap-to",
+        default=None,
+        metavar="PATH",
+        help="Snap vertices and edges to a reference layer (same CRS; needs --snap-to-tolerance)",
+    )
+    p_fix.add_argument(
+        "--snap-to-tolerance",
+        type=float,
+        default=None,
+        metavar="TOL",
+        help="Snap distance for --snap-to (CRS units)",
+    )
+    p_fix.add_argument(
+        "--fix-dangles",
+        type=float,
+        default=None,
+        metavar="TOL",
+        help="Line layers: extend undershoots and trim overshoots up to TOL",
+    )
+    p_fix.add_argument(
+        "--clean-coverage",
+        action="store_true",
+        default=False,
+        help="Polygon layers: remove overlaps and fill enclosed gaps between polygons",
+    )
+    p_fix.add_argument(
+        "--max-gap-area",
+        type=float,
+        default=None,
+        metavar="A",
+        help="With --clean-coverage, only fill gaps up to this area (CRS units)",
+    )
+    p_fix.add_argument(
+        "--coverage-simplify",
+        type=float,
+        default=None,
+        metavar="TOL",
+        help="Polygon coverages: simplify while keeping shared borders shared",
     )
     p_fix.add_argument("--report", help="Optional path to write JSON report")
     p_fix.add_argument(
