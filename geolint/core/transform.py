@@ -12,16 +12,26 @@ from pyproj import CRS, Transformer
 
 
 def reproject_dataset(
-    gdf: gpd.GeoDataFrame, 
-    target_crs: Union[str, int, CRS] = "EPSG:4326"
+    gdf: gpd.GeoDataFrame,
+    target_crs: Union[str, int, CRS] = "EPSG:4326",
+    *,
+    transformation: Union[int, str, None] = None,
+    allow_ballpark: bool = True,
 ) -> Tuple[gpd.GeoDataFrame, Dict[str, Union[str, List[float], float]]]:
     """
     Reproject a GeoDataFrame to a target CRS.
-    
+
     Args:
         gdf: GeoDataFrame to reproject
         target_crs: Target CRS (EPSG code, CRS string, or CRS object)
-        
+        transformation: Optional operation choice: an index from
+            ``geolint.core.crs_checks.list_transformations`` or a PROJ
+            pipeline string (x/y axis order). None uses PROJ's default.
+        allow_ballpark: When False, refuse ballpark-only transformations.
+
+    The report includes ``transformation_used`` (name, description,
+    pipeline, accuracy, kind) and ``transformation_accuracy_m``.
+
     Returns:
         Tuple of (reprojected_geodataframe, transformation_report)
         
@@ -47,8 +57,18 @@ def reproject_dataset(
             target_crs = CRS.from_user_input(target_crs)
 
         # Perform reprojection
-        reprojected_gdf = gdf.to_crs(target_crs)
-        
+        if transformation is None and allow_ballpark:
+            from geolint.core.crs_checks import describe_default_transformation
+            operation_info = describe_default_transformation(gdf, target_crs)
+            reprojected_gdf = gdf.to_crs(target_crs)
+        else:
+            from geolint.core.crs_checks import apply_transformer, resolve_transformation
+            transformer, operation_info = resolve_transformation(
+                gdf.crs, target_crs, transformation=transformation,
+                allow_ballpark=allow_ballpark, gdf=gdf,
+            )
+            reprojected_gdf = apply_transformer(gdf, transformer, target_crs)
+
         # Get new bounds
         new_bounds = list(reprojected_gdf.total_bounds)
         
@@ -72,9 +92,11 @@ def reproject_dataset(
             'area_original': original_area,
             'area_target': new_area,
             'area_ratio': area_ratio,
-            'feature_count': len(reprojected_gdf)
+            'feature_count': len(reprojected_gdf),
+            'transformation_used': operation_info,
+            'transformation_accuracy_m': (operation_info or {}).get('accuracy_m'),
         }
-        
+
         return reprojected_gdf, report
         
     except Exception as e:

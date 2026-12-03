@@ -301,6 +301,7 @@ def _populate_report(report: Dict, gdf: gpd.GeoDataFrame, config=None) -> Dict:
             network_tolerance=config.threshold('network_tolerance', 0.0),
             network_intersections=bool(config.threshold('network_intersections', False)),
             network_direction=bool(config.threshold('network_direction', True)),
+            crs_thresholds=dict(config.thresholds),
         )
     else:
         checks = run_checks(gdf)

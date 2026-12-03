@@ -58,6 +58,10 @@ DEFAULT_SEVERITIES: Dict[str, str] = {
     'self_touching_rings': 'warning',
     'excess_precision': 'info',
     'z_values': 'warning',
+    # CRS diagnostics
+    'axis_order_swapped': 'error',
+    'crs_unit_mismatch': 'warning',
+    'crs_extent_mismatch': 'warning',
     # data contract violations (single bucket)
     'contract': 'error',
     # conformance profile failures

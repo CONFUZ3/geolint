@@ -1149,7 +1149,8 @@ def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
                sliver_length_tol: float = 1e-12,
                geometry_quality: dict = None, network_tolerance: float = 0.0,
                network_intersections: bool = False,
-               network_direction: bool = True) -> dict:
+               network_direction: bool = True,
+               crs_thresholds: dict = None) -> dict:
     """
     Run all quality checks and group results by category.
 
@@ -1168,11 +1169,14 @@ def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
         network_tolerance: Endpoint snap distance for the network checks
         network_intersections: Treat crossing lines as connected in the network
         network_direction: Run the network flow direction check
+        crs_thresholds: Optional thresholds for the CRS diagnostics (see
+            geolint.core.crs_checks.CRS_THRESHOLD_DEFAULTS)
 
     Returns:
-        Dictionary grouped into 'topology', 'attributes', 'coordinates', and
-        'geometry_quality'.
+        Dictionary grouped into 'topology', 'attributes', 'coordinates',
+        'geometry_quality' and 'crs'.
     """
+    from geolint.core.crs_checks import run_crs_checks
     from geolint.core.geom_quality import run_geometry_quality_checks
 
     def _safe(func, *args, **kwargs):
@@ -1214,4 +1218,5 @@ def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
             'coordinate_range': _safe(check_coordinate_range, gdf),
         },
         'geometry_quality': run_geometry_quality_checks(gdf, geometry_quality, safe=_safe),
+        'crs': run_crs_checks(gdf, thresholds=crs_thresholds, safe=_safe),
     }
