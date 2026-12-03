@@ -270,7 +270,7 @@ def validate_geometries(gdf: gpd.GeoDataFrame) -> Dict[str, Union[int, bool, lis
     }
 
 
-def _populate_report(report: Dict, gdf: gpd.GeoDataFrame, config=None) -> Dict:
+def _populate_report(report: Dict, gdf: gpd.GeoDataFrame, config=None, workers: int = 1) -> Dict:
     """
     Populate a report dict with geometry validation, checks, warnings and status
     for an already-loaded GeoDataFrame. Used by both single-file validation and
@@ -290,9 +290,10 @@ def _populate_report(report: Dict, gdf: gpd.GeoDataFrame, config=None) -> Dict:
             dangle_tolerance=config.threshold('dangle_tolerance', 0.0),
             sliver_area_tol=config.threshold('sliver_area_tol', 1e-12),
             sliver_length_tol=config.threshold('sliver_length_tol', 1e-12),
+            workers=workers,
         )
     else:
-        checks = run_checks(gdf)
+        checks = run_checks(gdf, workers=workers)
     report['checks'] = checks
 
     def _sub(*keys):
@@ -516,7 +517,8 @@ def run_multilayer_validation(
 
 
 def run_validation(path: Union[str, Path], *, profile: str = None,
-                   config=None) -> Tuple[Dict, gpd.GeoDataFrame]:
+                   config=None, workers: int = 1, sample: int = None,
+                   sample_seed: int = 0) -> Tuple[Dict, gpd.GeoDataFrame]:
     """
     Run comprehensive validation on a geospatial dataset.
 
@@ -528,6 +530,12 @@ def run_validation(path: Union[str, Path], *, profile: str = None,
         config: Optional geolint Config. When given, its thresholds drive the
             checks, its contract is validated, and severity-tagged findings are
             stored under 'findings' / 'findings_summary'.
+        workers: Processes for the pairwise topology checks (default 1, serial).
+        sample: When set, run the checks on a spatially stratified random sample
+            of this many features. The sample details are stored under
+            ``report['validation']['sample']`` and a warning says the results
+            are sampled. The returned GeoDataFrame is the sample.
+        sample_seed: Random seed for ``sample`` (reproducible by default).
 
     Returns:
         Tuple of (validation_report, loaded_geodataframe)
@@ -574,8 +582,22 @@ def run_validation(path: Union[str, Path], *, profile: str = None,
             if not bundle_info.get('has_prj', False):
                 report['warnings'].append("No .prj file found - CRS information may be missing")
 
+        # Optional spatially stratified sample for quick looks at huge data.
+        if sample:
+            from geolint.core.sampling import stratified_sample
+            gdf, sample_info = stratified_sample(gdf, sample, seed=sample_seed)
+            report['validation']['sample'] = sample_info
+            if sample_info.get('sampled'):
+                report['validation']['sampled_feature_count'] = len(gdf)
+                report['warnings'].append(
+                    f"Results are SAMPLED: checks ran on {len(gdf)} of "
+                    f"{sample_info['population']} features (spatially stratified random sample)"
+                )
+        if workers and workers > 1:
+            report['validation']['workers'] = int(workers)
+
         # Validate geometries, run checks, build warnings and status.
-        _populate_report(report, gdf, config)
+        _populate_report(report, gdf, config, workers=workers or 1)
 
         # Optional spec conformance profile.
         if profile:

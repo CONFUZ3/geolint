@@ -51,6 +51,9 @@ DEFAULT_SEVERITIES: Dict[str, str] = {
     'contract': 'error',
     # conformance profile failures
     'conformance': 'error',
+    # per-feature exceptions file housekeeping (geolint.core.exceptions)
+    'exception_expired': 'warning',
+    'exception_stale': 'info',
 }
 
 _VALID_SEVERITIES = {'error', 'warning', 'info', 'off'}

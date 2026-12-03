@@ -60,6 +60,23 @@ def _print_findings(findings: list, suppressed: int = 0) -> None:
         print(f"  [{f.get('severity', 'warning'):7s}] {f.get('check_id')}: {f.get('message')}")
 
 
+def _print_sample_and_exceptions(report: dict) -> None:
+    sample = report.get("validation", {}).get("sample") or {}
+    if sample.get("sampled"):
+        print(
+            f"\nSAMPLED RESULTS: checks ran on {sample['sample_size']} of "
+            f"{sample['population']} features ({sample['method']} sample, seed "
+            f"{sample['seed']}). Counts describe the sample only."
+        )
+    exc = report.get("exceptions")
+    if exc and exc.get("total"):
+        print(
+            f"\nExceptions ({exc.get('file')}): {exc.get('applied', 0)} applied, "
+            f"{exc.get('excepted_units', 0)} flagged item(s) excepted, "
+            f"{len(exc.get('expired', []))} expired, {len(exc.get('stale', []))} stale"
+        )
+
+
 def _print_conformance(conformance: dict) -> None:
     if not conformance or conformance.get("error"):
         return
@@ -119,10 +136,31 @@ def _cmd_validate(args: argparse.Namespace) -> int:
 
         config = load_config(Path(args.config) if args.config else None)
 
+        workers = getattr(args, "workers", 1)
+        sample = getattr(args, "sample", None)
+        if workers < 1:
+            print("Error: --workers must be >= 1")
+            return 1
+        if sample is not None and sample < 1:
+            print("Error: --sample must be >= 1")
+            return 1
+
+        # Per-feature exceptions file (explicit path must exist).
+        from geolint.core.exceptions import apply_exceptions_to_report, resolve_exceptions_path
+        exceptions_path = resolve_exceptions_path(getattr(args, "exceptions", None), config)
+        if exceptions_path is not None and not exceptions_path.exists():
+            print(f"Error: exceptions file not found: {exceptions_path}")
+            return 1
+
         source = args.input if remote else input_path
-        report, gdf = run_validation(source, profile=args.profile, config=config)
+        report, gdf = run_validation(source, profile=args.profile, config=config,
+                                     workers=workers, sample=sample)
+        if exceptions_path is not None and report.get("validation", {}).get("status") != "error":
+            apply_exceptions_to_report(report, gdf, exceptions_path, config)
         crs_info = get_crs_info(gdf) if (not gdf.empty and gdf.crs is not None) else None
         full_report = generate_report(report, crs_info=crs_info)
+        if report.get("exceptions") is not None:
+            full_report["exceptions"] = report["exceptions"]
 
         findings = report.get("findings", [])
 
@@ -148,6 +186,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             print(report)
             if args.profile:
                 _print_conformance(full_report.get("conformance", {}))
+            _print_sample_and_exceptions(report)
             _print_findings(findings, suppressed)
         if args.report:
             out = Path(args.report)
@@ -379,12 +418,18 @@ def _cmd_batch(args: argparse.Namespace) -> int:
     try:
         processor = BatchProcessor()
         individual_reports = []
-        for p in args.inputs:
-            path = Path(p)
+        workers = getattr(args, "workers", 1)
+        if workers < 1:
+            print("Error: --workers must be >= 1")
+            return 1
+        paths = [Path(p) for p in args.inputs]
+        for path in paths:
             if not path.exists():
                 print(f"Error: input not found: {path}")
                 return 1
-            report, gdf = run_validation(path)
+        from geolint.core.parallel import validate_files
+        validated = validate_files(paths, workers=workers)
+        for path, (report, gdf) in zip(paths, validated):
             processor.add_dataset(gdf, path.name)
             crs_info = (
                 get_crs_info(gdf)
@@ -638,6 +683,26 @@ def app() -> None:
         default=False,
         help="Run checks past the feature-count safety caps",
     )
+    p_validate.add_argument(
+        "--exceptions",
+        default=None,
+        metavar="PATH",
+        help="Per-feature exceptions file (default: .geolint-exceptions.json if present)",
+    )
+    p_validate.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Processes for the pairwise topology checks (default 1; raises feature caps)",
+    )
+    p_validate.add_argument(
+        "--sample",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Check a spatially stratified random sample of N features (quick look)",
+    )
     p_validate.set_defaults(func=_cmd_validate)
 
     p_fix = subparsers.add_parser(
@@ -770,7 +835,17 @@ def app() -> None:
         help="Output format (default: gpkg)",
     )
     p_batch.add_argument("--report", help="Optional path to write JSON batch report")
+    p_batch.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Validate input files in N parallel processes (default 1)",
+    )
     p_batch.set_defaults(func=_cmd_batch)
+
+    from geolint.cli.exceptions_cmd import register as _register_exceptions
+    _register_exceptions(subparsers)
 
     p_web = subparsers.add_parser("web", help="Launch the Streamlit web UI")
     p_web.set_defaults(func=_cmd_web)

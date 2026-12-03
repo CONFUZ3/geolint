@@ -1130,7 +1130,7 @@ def run_multilayer_checks(
 def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
                force_overlap: bool = False, gap_area_tol: float = 0.0,
                dangle_tolerance: float = 0.0, sliver_area_tol: float = 1e-12,
-               sliver_length_tol: float = 1e-12) -> dict:
+               sliver_length_tol: float = 1e-12, workers: int = 1) -> dict:
     """
     Run all quality checks and group results by category.
 
@@ -1144,6 +1144,8 @@ def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
         gap_area_tol: Coverage gaps with area <= this are ignored
         dangle_tolerance: Snap distance for the line-dangle check
         sliver_area_tol / sliver_length_tol: Tolerances for the sliver check
+        workers: Processes for the pairwise topology checks (see
+            geolint.core.parallel). 1 (default) runs everything serially.
 
     Returns:
         Dictionary grouped into 'topology', 'attributes', and 'coordinates'.
@@ -1154,11 +1156,21 @@ def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
         except Exception as e:  # noqa: BLE001 - report per-check, do not abort
             return {'error': str(e)}
 
+    overlap_fn, dangle_fn, pseudo_fn = (
+        check_overlapping_polygons, check_line_dangles, check_pseudo_nodes)
+    if workers and workers > 1:
+        from functools import partial
+
+        from geolint.core import parallel as _parallel
+        overlap_fn = partial(_parallel.parallel_overlapping_polygons, workers=workers)
+        dangle_fn = partial(_parallel.parallel_line_dangles, workers=workers)
+        pseudo_fn = partial(_parallel.parallel_pseudo_nodes, workers=workers)
+
     return {
         'topology': {
             'duplicate_geometries': _safe(check_duplicate_geometries, gdf),
             'overlapping_polygons': _safe(
-                check_overlapping_polygons, gdf, force=force_overlap
+                overlap_fn, gdf, force=force_overlap
             ),
             'slivers': _safe(check_sliver_and_zero_geometries, gdf,
                              area_tol=sliver_area_tol, length_tol=sliver_length_tol),
@@ -1166,10 +1178,10 @@ def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
             'coverage_gaps': _safe(check_coverage_gaps, gdf, area_tol=gap_area_tol,
                                    force=force_overlap),
             'lines': {
-                'dangles': _safe(check_line_dangles, gdf, tolerance=dangle_tolerance,
+                'dangles': _safe(dangle_fn, gdf, tolerance=dangle_tolerance,
                                  force=force_overlap),
                 'self_intersections': _safe(check_line_self_intersections, gdf),
-                'pseudo_nodes': _safe(check_pseudo_nodes, gdf, force=force_overlap),
+                'pseudo_nodes': _safe(pseudo_fn, gdf, force=force_overlap),
             },
         },
         'attributes': {
