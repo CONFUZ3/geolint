@@ -73,6 +73,28 @@ DEFAULT_SEVERITIES: Dict[str, str] = {
     'rule.endpoint_covered_by': 'error',
     'rule.must_not_self_overlap': 'error',
     'rule.must_be_single_part': 'error',
+    # raster checks (geolint raster validate)
+    'raster_unreadable': 'error',
+    'raster_crs_missing': 'error',
+    'raster_georef_missing': 'error',
+    'raster_rotated': 'warning',
+    'raster_pixel_not_square': 'info',
+    'raster_extent_outside_crs': 'warning',
+    'raster_nodata_missing': 'warning',
+    'raster_nodata_out_of_range': 'error',
+    'raster_nodata_conflict': 'info',
+    'raster_all_nodata': 'error',
+    'raster_empty_band': 'error',
+    'raster_constant_band': 'info',
+    'raster_nan_without_nodata': 'warning',
+    'raster_cog': 'warning',
+    'raster_cog_uncompressed': 'info',
+    'raster_consistency_crs': 'error',
+    'raster_consistency_resolution': 'error',
+    'raster_consistency_dtype': 'error',
+    'raster_consistency_band_count': 'error',
+    'raster_consistency_nodata': 'warning',
+    'raster_consistency_alignment': 'error',
 }
 
 _VALID_SEVERITIES = {'error', 'warning', 'info', 'off'}

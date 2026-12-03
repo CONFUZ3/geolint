@@ -182,6 +182,23 @@ def collect_findings(report: Dict, config: Optional[Config] = None) -> List[Dict
                 add(cid, f"{res.get('title')}: {res.get('message')}", res.get('violation_count', 1) or 1,
                     locations=res.get('sample'), fingerprint=cid, severity=res.get('severity', 'error'))
 
+    # Raster checks (geolint raster validate): one finding per failed result.
+    # Results carry their resolved severity and a per-file fingerprint.
+    raster = report.get('raster') or {}
+    raster_results = [r for fr in (raster.get('files') or []) for r in (fr.get('checks') or [])]
+    raster_results += list((raster.get('consistency') or {}).get('checks') or [])
+    for res in raster_results:
+        if res.get('status') != 'fail':
+            continue
+        cid = res.get('check_id', 'raster')
+        sev = res.get('severity') or config.severity(cid)
+        if sev == 'off':
+            continue
+        finding = _finding(cid, sev, res.get('message', cid), res.get('count', 1) or 1,
+                           res.get('fingerprint') or cid)
+        finding['file'] = res.get('file')
+        findings.append(finding)
+
     return findings
 
 

@@ -1177,6 +1177,8 @@ def app() -> None:
     # Dataset comparison commands: diff, quality, edgematch.
     from geolint.cli.compare import add_compare_parsers
     add_compare_parsers(subparsers)
+    from geolint.raster.cli import add_raster_parser
+    add_raster_parser(subparsers)
 
     args = parser.parse_args()
     if not hasattr(args, "func"):
