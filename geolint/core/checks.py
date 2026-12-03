@@ -14,6 +14,8 @@ import shapely
 from shapely import STRtree
 from shapely.geometry import Point, Polygon
 
+from geolint.core.attributes import check_field_length_limits, check_text_encoding
+
 # Maximum number of entries kept in any sample list returned to callers.
 _MAX_SAMPLE = 20
 
@@ -1176,6 +1178,8 @@ def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
             'id_uniqueness': _safe(check_id_uniqueness, gdf, id_column=id_column),
             'null_attributes': _safe(check_null_attributes, gdf),
             'shapefile_field_names': _safe(check_shapefile_field_names, gdf),
+            'field_length_limits': _safe(check_field_length_limits, gdf),
+            'text_encoding': _safe(check_text_encoding, gdf),
         },
         'coordinates': {
             'winding_order': _safe(check_winding_order, gdf),

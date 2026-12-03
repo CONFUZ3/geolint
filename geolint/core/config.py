@@ -44,6 +44,8 @@ DEFAULT_SEVERITIES: Dict[str, str] = {
     'id_uniqueness': 'error',
     'null_attributes': 'info',
     'shapefile_field_names': 'warning',
+    'field_length_limits': 'warning',
+    'text_encoding': 'warning',
     # coordinates / spec
     'winding_order': 'warning',
     'coordinate_range': 'error',
