@@ -928,6 +928,141 @@ def precommit_app() -> None:
     sys.exit(overall)
 
 
+def _print_check_report(report: dict) -> None:
+    """Human-readable output for metadata / tiles reports."""
+    print(f"{report.get('title')} [{report.get('standard')}]: {report.get('file')}")
+    marks = {"pass": "PASS", "fail": "FAIL", "skip": "SKIP", "error": "ERR "}
+    for res in report.get("checks", {}).values():
+        sev = "" if res["status"] in ("pass", "skip") else f" ({res['severity']})"
+        print(f"  {marks.get(res['status'], res['status'])} {res['check_id']}{sev}: {res['message']}")
+    s = report.get("summary", {})
+    verdict = "valid" if report.get("valid") else "INVALID"
+    print(f"Result: {verdict} ({s.get('pass', 0)} passed, {s.get('errors', 0)} error(s), "
+          f"{s.get('warnings', 0)} warning(s), {s.get('skip', 0)} skipped)")
+
+
+def _finish_check_report(args: argparse.Namespace, report: dict, bucket: str, config) -> int:
+    """Shared tail for `metadata check` and `tiles`: findings, output, SARIF, exit code."""
+    from geolint.core.findings import collect_findings, exit_code
+
+    findings = collect_findings({bucket: report}, config)
+    if args.json:
+        print(json.dumps({**report, "findings": findings}, indent=2, default=str))
+    else:
+        _print_check_report(report)
+    if args.sarif:
+        from geolint.core.sarif import to_sarif
+        sarif_path = Path(args.sarif)
+        sarif_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(sarif_path, "w", encoding="utf-8") as fh:
+            json.dump(to_sarif(findings, str(report.get("file"))), fh, indent=2)
+        if not args.json:
+            print(f"SARIF written to {sarif_path}")
+    return exit_code(findings, strict=args.strict)
+
+
+def _cmd_metadata_check(args: argparse.Namespace) -> int:
+    from geolint.core.config import load_config
+    from geolint.core.metadata import check_metadata
+
+    path = Path(args.input)
+    if not path.exists():
+        print(f"Error: input not found: {path}")
+        return 1
+    if args.dataset and not Path(args.dataset).exists():
+        print(f"Error: dataset not found: {args.dataset}")
+        return 1
+    try:
+        config = load_config(Path(args.config) if args.config else None)
+        report = check_metadata(path, dataset=args.dataset, config=config)
+        return _finish_check_report(args, report, "metadata", config)
+    except Exception as exc:
+        print(f"Metadata check failed: {exc}")
+        return 1
+
+
+def _cmd_metadata_generate(args: argparse.Namespace) -> int:
+    from geolint.core.metadata import generate_metadata
+
+    path = Path(args.input)
+    if not path.exists():
+        print(f"Error: input not found: {path}")
+        return 1
+    try:
+        xml = generate_metadata(
+            path, standard=args.standard, title=args.title,
+            abstract=args.abstract, contact_email=args.contact_email,
+        )
+    except Exception as exc:
+        print(f"Metadata generation failed: {exc}")
+        return 1
+    if args.output:
+        out = Path(args.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(xml, encoding="utf-8")
+        print(f"{args.standard} metadata written to {out} (edit the TODO placeholders)")
+    else:
+        sys.stdout.write(xml)
+    return 0
+
+
+def _cmd_tiles(args: argparse.Namespace) -> int:
+    from geolint.core.config import load_config
+    from geolint.core.tiles import check_tiles
+
+    path = Path(args.input)
+    if not path.exists():
+        print(f"Error: input not found: {path}")
+        return 1
+    try:
+        config = load_config(Path(args.config) if args.config else None)
+        report = check_tiles(path, max_decode=args.max_decode)
+        return _finish_check_report(args, report, "tiles", config)
+    except Exception as exc:
+        print(f"Tile check failed: {exc}")
+        return 1
+
+
+def _add_check_output_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--json", action="store_true", help="Print the JSON report (with findings)")
+    p.add_argument("--sarif", default=None, help="Write findings as SARIF 2.1.0 to this path")
+    p.add_argument("--config", default=None,
+                   help="Path to a geolint config (geolint.toml/.geolint.yml); else auto-discovered")
+    p.add_argument("--strict", action="store_true", default=False,
+                   help="Treat warning-severity failures as errors (exit non-zero)")
+
+
+def _add_metadata_tiles_parsers(subparsers) -> None:
+    p_meta = subparsers.add_parser(
+        "metadata", help="Validate or generate ISO 19115/19139, FGDC and STAC metadata")
+    meta_sub = p_meta.add_subparsers(dest="metadata_command", required=True)
+
+    p_check = meta_sub.add_parser(
+        "check", help="Validate an ISO 19139 / 19115-3 or FGDC XML file, or STAC JSON")
+    p_check.add_argument("input", help="Metadata file (.xml or STAC .json)")
+    p_check.add_argument("--dataset", default=None,
+                         help="Dataset to compare against (bbox, reference system, feature count)")
+    _add_check_output_args(p_check)
+    p_check.set_defaults(func=_cmd_metadata_check)
+
+    p_gen = meta_sub.add_parser("generate", help="Generate a metadata skeleton from a dataset")
+    p_gen.add_argument("input", help="Dataset to describe")
+    p_gen.add_argument("-o", "--output", default=None, help="Output XML path (default: stdout)")
+    p_gen.add_argument("--standard", choices=["iso19139", "fgdc"], default="iso19139",
+                       help="Metadata standard (default: iso19139)")
+    p_gen.add_argument("--title", default=None, help="Dataset title (default: file name)")
+    p_gen.add_argument("--abstract", default=None, help="Dataset abstract")
+    p_gen.add_argument("--contact-email", default=None, help="Point of contact e-mail")
+    p_gen.set_defaults(func=_cmd_metadata_generate)
+
+    p_tiles = subparsers.add_parser("tiles", help="Validate an MBTiles or PMTiles v3 archive")
+    p_tiles.add_argument("input", help="Tile archive (.mbtiles or .pmtiles)")
+    p_tiles.add_argument("--max-decode", type=int, default=2000,
+                         help="Fully decompress at most this many MBTiles tiles (default: 2000)")
+    _add_check_output_args(p_tiles)
+    p_tiles.set_defaults(func=_cmd_tiles)
+
+
 def app() -> None:
     parser = argparse.ArgumentParser(
         prog="geolint",
@@ -1385,6 +1520,7 @@ def app() -> None:
     add_compare_parsers(subparsers)
     from geolint.raster.cli import add_raster_parser
     add_raster_parser(subparsers)
+    _add_metadata_tiles_parsers(subparsers)
 
     args = parser.parse_args()
     if not hasattr(args, "func"):

@@ -102,6 +102,10 @@ DEFAULT_SEVERITIES: Dict[str, str] = {
     # per-feature exceptions file housekeeping (geolint.core.exceptions)
     'exception_expired': 'warning',
     'exception_stale': 'info',
+    # metadata (ISO/FGDC/STAC) and tile archive checks; each result keeps its
+    # own severity, these buckets only switch a whole family 'off'
+    'metadata': 'error',
+    'tiles': 'error',
 }
 
 _VALID_SEVERITIES = {'error', 'warning', 'info', 'off'}
