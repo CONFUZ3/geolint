@@ -327,7 +327,7 @@ GeoLint ships a **pre-commit hook** (`.pre-commit-hooks.yaml`) and a reusable **
 ```yaml
 # .pre-commit-config.yaml
 - repo: https://github.com/CONFUZ3/geolint
-  rev: v0.2.0
+  rev: v0.3.0
   hooks:
     - id: geolint
       args: [--strict]
