@@ -14,6 +14,8 @@ import shapely
 from shapely import STRtree
 from shapely.geometry import Point, Polygon
 
+from geolint.core.attributes import check_field_length_limits, check_text_encoding
+
 # Maximum number of entries kept in any sample list returned to callers.
 _MAX_SAMPLE = 20
 
@@ -1054,6 +1056,7 @@ def run_multilayer_checks(
     must_not_overlap=None,
     must_be_covered_by=None,
     force: bool = False,
+    topology_rules=None,
 ) -> dict:
     """
     Run inter-layer and coverage checks across a mapping of layers.
@@ -1068,9 +1071,12 @@ def run_multilayer_checks(
         must_not_overlap: Iterable of (name_a, name_b) overlap rules.
         must_be_covered_by: Iterable of (name_a, name_b) coverage rules.
         force: Force checks past the feature caps.
+        topology_rules: Iterable of rule specs ({rule, a, b, tolerance, ...});
+            see geolint.core.topology_rules. Results go under one key per rule.
 
     Returns:
-        Dictionary with 'coverage_gaps', 'must_not_overlap', 'must_be_covered_by'.
+        Dictionary with 'coverage_gaps', 'must_not_overlap', 'must_be_covered_by'
+        and one list per topology rule name (e.g. 'must_not_intersect').
     """
     def _safe(func, *args, **kwargs):
         try:
@@ -1120,17 +1126,31 @@ def run_multilayer_checks(
                       name_a=a, name_b=b, force=force)
             )
 
+    from geolint.core.topology_rules import run_topology_rules
+    rule_results = run_topology_rules(layers, topology_rules or [], force=force)
+
     return {
         'coverage_gaps': coverage_results,
         'must_not_overlap': overlap_results,
         'must_be_covered_by': covered_results,
+        **rule_results,
     }
+
+
+def _network_checks(gdf, **kwargs):
+    """Line network connectivity/direction checks (see geolint.core.network)."""
+    from geolint.core.network import check_network
+    return check_network(gdf, **kwargs)
 
 
 def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
                force_overlap: bool = False, gap_area_tol: float = 0.0,
                dangle_tolerance: float = 0.0, sliver_area_tol: float = 1e-12,
-               sliver_length_tol: float = 1e-12) -> dict:
+               sliver_length_tol: float = 1e-12,
+               geometry_quality: dict = None, network_tolerance: float = 0.0,
+               network_intersections: bool = False,
+               network_direction: bool = True,
+               crs_thresholds: dict = None, workers: int = 1) -> dict:
     """
     Run all quality checks and group results by category.
 
@@ -1144,21 +1164,44 @@ def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
         gap_area_tol: Coverage gaps with area <= this are ignored
         dangle_tolerance: Snap distance for the line-dangle check
         sliver_area_tol / sliver_length_tol: Tolerances for the sliver check
+        geometry_quality: Threshold overrides for the per-feature geometry
+            quality checks (see geolint.core.geom_quality.DEFAULT_THRESHOLDS)
+        network_tolerance: Endpoint snap distance for the network checks
+        network_intersections: Treat crossing lines as connected in the network
+        network_direction: Run the network flow direction check
+        crs_thresholds: Optional thresholds for the CRS diagnostics (see
+            geolint.core.crs_checks.CRS_THRESHOLD_DEFAULTS)
+        workers: Processes for the pairwise topology checks (see
+            geolint.core.parallel). 1 (default) runs everything serially.
 
     Returns:
-        Dictionary grouped into 'topology', 'attributes', and 'coordinates'.
+        Dictionary grouped into 'topology', 'attributes', 'coordinates',
+        'geometry_quality' and 'crs'.
     """
+    from geolint.core.crs_checks import run_crs_checks
+    from geolint.core.geom_quality import run_geometry_quality_checks
+
     def _safe(func, *args, **kwargs):
         try:
             return func(*args, **kwargs)
         except Exception as e:  # noqa: BLE001 - report per-check, do not abort
             return {'error': str(e)}
 
+    overlap_fn, dangle_fn, pseudo_fn = (
+        check_overlapping_polygons, check_line_dangles, check_pseudo_nodes)
+    if workers and workers > 1:
+        from functools import partial
+
+        from geolint.core import parallel as _parallel
+        overlap_fn = partial(_parallel.parallel_overlapping_polygons, workers=workers)
+        dangle_fn = partial(_parallel.parallel_line_dangles, workers=workers)
+        pseudo_fn = partial(_parallel.parallel_pseudo_nodes, workers=workers)
+
     return {
         'topology': {
             'duplicate_geometries': _safe(check_duplicate_geometries, gdf),
             'overlapping_polygons': _safe(
-                check_overlapping_polygons, gdf, force=force_overlap
+                overlap_fn, gdf, force=force_overlap
             ),
             'slivers': _safe(check_sliver_and_zero_geometries, gdf,
                              area_tol=sliver_area_tol, length_tol=sliver_length_tol),
@@ -1166,19 +1209,26 @@ def run_checks(gdf: gpd.GeoDataFrame, *, id_column: str = None,
             'coverage_gaps': _safe(check_coverage_gaps, gdf, area_tol=gap_area_tol,
                                    force=force_overlap),
             'lines': {
-                'dangles': _safe(check_line_dangles, gdf, tolerance=dangle_tolerance,
+                'dangles': _safe(dangle_fn, gdf, tolerance=dangle_tolerance,
                                  force=force_overlap),
                 'self_intersections': _safe(check_line_self_intersections, gdf),
-                'pseudo_nodes': _safe(check_pseudo_nodes, gdf, force=force_overlap),
+                'pseudo_nodes': _safe(pseudo_fn, gdf, force=force_overlap),
             },
+            'network': _safe(_network_checks, gdf, tolerance=network_tolerance,
+                             use_intersections=network_intersections,
+                             check_direction=network_direction, force=force_overlap),
         },
         'attributes': {
             'id_uniqueness': _safe(check_id_uniqueness, gdf, id_column=id_column),
             'null_attributes': _safe(check_null_attributes, gdf),
             'shapefile_field_names': _safe(check_shapefile_field_names, gdf),
+            'field_length_limits': _safe(check_field_length_limits, gdf),
+            'text_encoding': _safe(check_text_encoding, gdf),
         },
         'coordinates': {
             'winding_order': _safe(check_winding_order, gdf),
             'coordinate_range': _safe(check_coordinate_range, gdf),
         },
+        'geometry_quality': run_geometry_quality_checks(gdf, geometry_quality, safe=_safe),
+        'crs': run_crs_checks(gdf, thresholds=crs_thresholds, safe=_safe),
     }

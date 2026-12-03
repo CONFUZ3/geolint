@@ -48,6 +48,9 @@ def flagged_index_map(gdf: gpd.GeoDataFrame, report: Dict) -> Dict[int, list]:
     mark((lines.get('self_intersections') or {}).get('sample_indices'), 'self_intersections')
     for ep in (lines.get('dangles') or {}).get('sample_endpoints', []) or []:
         mark([ep.get('feature_index')], 'line_dangles')
+    network = topo.get('network', {}) or {}
+    mark((network.get('connectivity') or {}).get('sample_indices'), 'network_disconnected')
+    mark((network.get('direction') or {}).get('sample_indices'), 'network_direction')
 
     attr = checks.get('attributes', {}) or {}
     mark((attr.get('id_uniqueness') or {}).get('sample_indices'), 'id_uniqueness')
@@ -55,6 +58,10 @@ def flagged_index_map(gdf: gpd.GeoDataFrame, report: Dict) -> Dict[int, list]:
     coord = checks.get('coordinates', {}) or {}
     mark((coord.get('winding_order') or {}).get('sample_indices'), 'winding_order')
     mark((coord.get('coordinate_range') or {}).get('sample_indices'), 'coordinate_range')
+
+    for gq_id, res in (checks.get('geometry_quality', {}) or {}).items():
+        if isinstance(res, dict):
+            mark(res.get('sample_indices'), gq_id)
 
     return {i: sorted(labels) for i, labels in flagged.items()}
 

@@ -28,8 +28,14 @@ def get_crs_info(gdf: gpd.GeoDataFrame) -> Dict[str, Union[str, int, bool, None]
         - units: CRS units
         - name: CRS name
     """
+    # Extra details (compound / vertical CRS, dynamic datum, coordinate epoch)
+    # live in crs_checks; imported lazily because crs_checks imports this module.
+    from geolint.core.crs_checks import crs_details
+
+    epoch = gdf.attrs.get('coordinate_epoch') if hasattr(gdf, 'attrs') else None
+
     if gdf.empty or gdf.crs is None:
-        return {
+        info = {
             'crs': None,
             'epsg': None,
             'is_geographic': None,
@@ -37,11 +43,13 @@ def get_crs_info(gdf: gpd.GeoDataFrame) -> Dict[str, Union[str, int, bool, None]
             'units': None,
             'name': None
         }
-    
+        info.update(crs_details(None, coordinate_epoch=epoch))
+        return info
+
     crs = gdf.crs
     epsg = crs.to_epsg()
-    
-    return {
+
+    info = {
         'crs': crs.to_string(),
         'epsg': epsg,
         'is_geographic': crs.is_geographic,
@@ -49,6 +57,11 @@ def get_crs_info(gdf: gpd.GeoDataFrame) -> Dict[str, Union[str, int, bool, None]
         'units': crs.axis_info[0].unit_name if crs.axis_info else None,
         'name': crs.name
     }
+    try:
+        info.update(crs_details(crs, coordinate_epoch=epoch))
+    except Exception:  # noqa: BLE001 - extra details must never break the basics
+        pass
+    return info
 
 
 def infer_crs(gdf: gpd.GeoDataFrame, region_hint: Optional[str] = None) -> List[Dict[str, Union[str, int, float]]]:

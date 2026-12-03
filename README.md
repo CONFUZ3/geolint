@@ -57,6 +57,59 @@ A robust, open-source Python toolkit to systematically detect, validate, repair,
 - Remove duplicate geometries and duplicate/collinear vertices
 - Reproject to target CRS
 
+### 📏 **Geometry Quality, Precision & Z/M** ([docs](docs/geometry-quality.md))
+- Spikes, sharp angles, short segments, tiny parts of multipart features, small holes, self-touching rings
+- Excess coordinate precision for the CRS, and Z/M problems (mixed 2D/3D, NaN Z, Z range, M presence)
+- Fixes: `--precision GRID`, `--force-2d`, `--remove-spikes`, `--remove-small-holes`, `--remove-tiny-parts`
+
+### 🧭 **CRS Diagnostics & Datum Transformations** ([docs](docs/crs.md))
+- Detects swapped lat/lon axis order, unit mismatches (degrees vs metres, US feet vs metres) and data outside the CRS area of use (a wrong `.prj`)
+- Lists candidate datum transformations with their accuracy and grid availability (`info --transformations`), and lets you pick one (`fix --transformation N`, `--no-ballpark`)
+- Reports compound/vertical CRS, datum ensembles, dynamic CRS and coordinate epochs; `fix --swap-axes` repairs swapped data
+
+### 🪢 **Topology Repair** ([docs](docs/repair.md))
+- Snap vertices to each other (`--snap`) or to a reference layer (`--snap-to`)
+- Extend undershoots and trim overshoots on line networks (`--fix-dangles`)
+- Clean polygon coverages: remove overlaps and fill gaps, assigning each piece to the neighbour with the longest shared edge (`--clean-coverage`)
+- Coverage simplification that keeps shared borders shared (`--coverage-simplify`)
+
+### 🔗 **Topology Rules & Networks** ([docs](docs/topology-rules.md))
+- Cross-layer rules: must-not-intersect, must-be-inside, boundary-must-be-covered-by, point-covered-by-line, endpoint-covered-by, plus single-layer must-not-self-overlap and must-be-single-part
+- Declare rules as code with `[[topology_rules]]` in `geolint.toml`
+- Line network analysis (`geolint network`): disconnected subnetworks, flow-direction flips, degree histogram
+
+### 🏷️ **Attribute Rules & Encoding** ([docs](docs/attributes.md))
+- Cross-field rules (`when = "type == 'road'"`, `then = "width > 0"`) evaluated by a safe expression parser
+- Lookup tables, coded-value domains, date formats and ranges, text length limits
+- Mojibake and `.cpg` encoding detection, DBF field length limits, `--encoding` override
+- Shapefile exports always write a UTF-8 `.cpg` and report how field names were truncated to 10 characters
+
+### 🔀 **Dataset Comparison & ISO 19157 Quality** ([docs](docs/compare.md))
+- `geolint diff OLD NEW`: added, removed and modified features (geometry and attributes), schema and CRS changes, a changes layer for QGIS
+- `geolint quality`: completeness (omission/commission) against reference data and positional accuracy (RMSE, NSSDA 95%) against control points
+- `geolint edgematch`: features that fail to line up across tile or map-sheet edges
+
+### 🗂️ **Metadata, STAC & Vector Tiles** ([docs](docs/metadata-and-tiles.md))
+- Checks ISO 19115/19139, ISO 19115-3 and FGDC CSDGM records, and compares the declared extent, CRS and feature count with the data
+- Generates a metadata skeleton from a dataset (`geolint metadata generate`)
+- Structural STAC Item/Collection/Catalog validation, offline
+- MBTiles and PMTiles v3 archive validation (`geolint tiles`)
+
+### 🛰️ **Raster Support** ([docs](docs/raster.md))
+- `geolint raster validate`: CRS and georeferencing, NoData problems, empty/constant bands, Cloud Optimized GeoTIFF layout
+- `--consistency` across a set of rasters: CRS, resolution, dtype, band count, NoData and pixel-grid alignment
+- `geolint raster fix --to-cog` and `geolint raster info`
+
+### 🔌 **Formats & Data Sources** ([docs](docs/formats.md))
+- Write FlatGeobuf, KML, CSV (WKT), File Geodatabase, GML, DXF and MapInfo TAB as well as GeoPackage, GeoJSON, Shapefile and GeoParquet
+- Read and write PostGIS (`postgresql://...` with `--table` / `--sql`, `--output-table`); credentials are redacted from all output
+- Read WFS and OGC API Features services (`WFS:...`, `OAPIF:...`)
+
+### 🧾 **Review Workflow & Scale** ([docs](docs/workflow.md))
+- Per-feature exceptions with a recorded reason and optional expiry (`geolint exceptions add/list/remove/prune`)
+- `--workers N` runs the pairwise topology checks and batch jobs on several cores (results identical to serial)
+- `--sample N` validates a spatially stratified sample of very large datasets
+
 ### 📊 **Batch Processing**
 - Multi-file upload and processing
 - Unified CRS strategy selection
@@ -81,7 +134,7 @@ pip install geolint            # core CLI
 pip install "geolint[web]"     # also install the Streamlit web UI
 ```
 
-Optional extras: `web` (Streamlit UI), `yaml` (YAML config), `duckdb` (DuckDB backend), `cloud` (S3/remote I/O). Combine them, e.g. `pip install "geolint[web,cloud]"`.
+Optional extras: `web` (Streamlit UI), `yaml` (YAML config), `duckdb` (DuckDB backend), `cloud` (S3/remote I/O), `raster` (raster checks via rasterio), `postgis` (PostGIS input/output). Combine them, e.g. `pip install "geolint[web,cloud]"`.
 
 To install from source, run from the repo root:
 
@@ -162,6 +215,21 @@ Validate, repair, and reproject many files at once, writing the results to `OUTD
 
 Launch the Streamlit web UI.
 
+#### More commands
+
+Each of these has its own page under `docs/` with every flag and check id:
+
+| Command | Purpose |
+|---------|---------|
+| `geolint diff OLD NEW [--key COL]` | Compare two versions of a dataset |
+| `geolint quality DATA --reference REF [--control-points PTS]` | ISO 19157 completeness and positional accuracy |
+| `geolint edgematch TILE...` | Edge-matching across adjacent tiles |
+| `geolint network LINES` | Line network connectivity and flow direction |
+| `geolint exceptions add/list/remove/prune` | Manage per-feature exceptions |
+| `geolint metadata check/generate` | ISO 19115, FGDC and STAC metadata |
+| `geolint tiles FILE` | MBTiles / PMTiles v3 validation |
+| `geolint raster validate/info/fix` | Raster and COG validation and repair |
+
 #### Examples
 
 ```bash
@@ -190,6 +258,22 @@ geolint validate parcels.geojson --against roads.geojson \
 # Multi-layer GeoPackage: coverage gaps + containment rule
 geolint validate city.gpkg --coverage-gaps-all \
     --must-be-covered-by buildings:parcels
+
+# Fix swapped lat/lon, then snap and clean a parcel coverage
+geolint fix parcels.gpkg -o clean.gpkg --swap-axes --snap 0.01 --clean-coverage
+
+# Reproject with an explicit datum transformation (pick N from the listing)
+geolint info data.gpkg --transformations EPSG:4269
+geolint fix data.gpkg -o out.gpkg --target-crs EPSG:4269 --transformation 1 --no-ballpark
+
+# What changed between two deliveries? Fail CI if anything did
+geolint diff parcels_v1.gpkg parcels_v2.gpkg --key parcel_id --changes-layer changes.geojson --fail-on-change
+
+# Validate a PostGIS table directly
+geolint validate "postgresql://user@host/db" --table public.parcels --strict
+
+# Validate rasters as a consistent, cloud-optimized set
+geolint raster validate tiles/*.tif --consistency --require-cog
 
 # List available conformance profiles
 geolint info --list-profiles
@@ -294,8 +378,12 @@ The wizard walks you through a step-by-step flow: load a file -> validate it -> 
 
 ## Supported Formats
 
-- **Input**: Shapefile (.zip), GeoPackage (.gpkg), GeoJSON (.geojson), KML (.kml), CSV with lat/lon columns (.csv), GeoParquet (.parquet)
-- **Output**: GeoPackage (.gpkg), GeoJSON (.geojson), Shapefile (.zip)
+- **Input**: Shapefile (.zip/.shp), GeoPackage (.gpkg), GeoJSON (.geojson), KML/KMZ, CSV with lat/lon or WKT columns (.csv), GeoParquet (.parquet), FlatGeobuf (.fgb), GML, GPX, DXF, MapInfo TAB, File Geodatabase (.gdb), PostGIS, WFS, OGC API Features
+- **Output**: GeoPackage, GeoJSON, Shapefile (.zip), GeoParquet, FlatGeobuf, KML, CSV (WKT), File Geodatabase, GML, DXF, MapInfo TAB, PostGIS
+- **Raster** (`raster` extra): GeoTIFF, Cloud Optimized GeoTIFF and other GDAL raster formats
+- **Metadata & tiles**: ISO 19139 / 19115-3 XML, FGDC CSDGM XML, STAC JSON, MBTiles, PMTiles v3
+
+Run `geolint info --list-formats` to see what your installation supports.
 
 ## Usage
 
@@ -324,13 +412,25 @@ geolint/
 │   │   ├── geometry.py
 │   │   ├── transform.py
 │   │   ├── batch.py
-│   │   └── report.py
+│   │   ├── report.py
+│   │   ├── geom_quality.py   # Geometry quality, precision, Z/M
+│   │   ├── crs_checks.py     # Axis order, units, extent, transformations
+│   │   ├── repair.py         # Snapping and coverage repair
+│   │   ├── topology_rules.py # Cross-layer topology rules
+│   │   ├── network.py        # Line network analysis
+│   │   ├── attributes.py     # Expression rules, domains, encoding
+│   │   ├── diff.py / quality.py / edgematch.py
+│   │   ├── metadata.py / stac.py / tiles.py
+│   │   ├── sources.py        # PostGIS and OGC services
+│   │   └── exceptions.py / parallel.py / sampling.py
+│   ├── raster/         # Raster checks, COG validation and fixes
 │   ├── cli/            # Command-line interface
 │   │   └── main.py
 │   └── web/            # Streamlit web interface
 │       ├── app.py
 │       ├── components.py
 │       └── styles.css
+├── docs/               # Per-feature documentation
 ├── tests/              # Comprehensive test suite
 └── requirements.txt
 ```

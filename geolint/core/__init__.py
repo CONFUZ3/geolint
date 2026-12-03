@@ -43,6 +43,16 @@ from .findings import (
 from .sarif import to_sarif
 from .error_layer import write_error_layer, flagged_index_map
 from .io import save_dataset, resolve_format, FORMAT_EXTENSIONS
+from .exceptions import (
+    load_exceptions,
+    save_exceptions,
+    apply_exceptions,
+    apply_exceptions_to_report,
+    feature_keys,
+    resolve_feature,
+)
+from .parallel import validate_files
+from .sampling import stratified_sample
 
 __all__ = [
     "load_dataset",
@@ -93,4 +103,12 @@ __all__ = [
     "save_dataset",
     "resolve_format",
     "FORMAT_EXTENSIONS",
+    "load_exceptions",
+    "save_exceptions",
+    "apply_exceptions",
+    "apply_exceptions_to_report",
+    "feature_keys",
+    "resolve_feature",
+    "validate_files",
+    "stratified_sample",
 ]

@@ -1,12 +1,13 @@
 """
 Tests for the GeoLint CLI (geolint.cli.main).
 
-The CLI is invoked as a subprocess using the project's venv interpreter so the
+The CLI is invoked as a subprocess using the current interpreter so the
 end-to-end exit codes and JSON contract are exercised exactly as a user would.
 """
 
 import json
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -14,7 +15,7 @@ import geopandas as gpd
 import pytest
 from shapely.geometry import Point
 
-PYTHON = r"E:/cursor/geolint/.venv/Scripts/python.exe"
+PYTHON = sys.executable
 
 
 def _run_validate(path):

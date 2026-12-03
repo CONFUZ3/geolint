@@ -104,6 +104,26 @@ def collect_findings(report: Dict, config: Optional[Config] = None) -> List[Dict
     pn = _sub(topo, 'lines', 'pseudo_nodes')
     add('pseudo_nodes', f"{pn.get('pseudo_node_count', 0)} pseudo-nodes", pn.get('pseudo_node_count', 0))
 
+    # Line network analysis.
+    nc = _sub(topo, 'network', 'connectivity')
+    if nc.get('applicable') and not nc.get('skipped', False):
+        add('network_disconnected',
+            f"{nc.get('disconnected_feature_count', 0)} line features outside the largest "
+            f"of {nc.get('component_count', 0)} network components",
+            nc.get('disconnected_feature_count', 0), locations=nc.get('sample_indices'))
+    nd = _sub(topo, 'network', 'direction')
+    if nd.get('applicable') and not nd.get('skipped', False):
+        add('network_direction',
+            f"{nd.get('flip_count', 0)} flow direction flips at degree-2 nodes",
+            nd.get('flip_count', 0), locations=nd.get('sample_indices'))
+
+    # Topology rules (multi-layer reports).
+    inter_checks = _sub(report, 'inter_layer', 'checks')
+    if inter_checks:
+        from geolint.core.topology_rules import iter_rule_findings
+        for cid, msg, cnt, locs, fp, sev in iter_rule_findings(inter_checks):
+            add(cid, msg, cnt, locations=locs, fingerprint=fp, severity=sev)
+
     attr = _sub(report, 'checks', 'attributes')
     iu = _sub(attr, 'id_uniqueness')
     add('id_uniqueness', f"{iu.get('duplicate_count', 0)} duplicate id values in '{iu.get('id_column')}'",
@@ -114,6 +134,8 @@ def collect_findings(report: Dict, config: Optional[Config] = None) -> List[Dict
     unsafe = (len(sfn.get('long_names') or []) + len(sfn.get('truncation_collisions') or [])
               + len(sfn.get('non_ascii_names') or []))
     add('shapefile_field_names', f"{unsafe} shapefile-unsafe field names", unsafe)
+    from geolint.core.attributes import add_attribute_findings
+    add_attribute_findings(attr, add)
 
     coord = _sub(report, 'checks', 'coordinates')
     add('winding_order',
@@ -125,13 +147,56 @@ def collect_findings(report: Dict, config: Optional[Config] = None) -> List[Dict
         add('coordinate_range', f"{cr.get('out_of_range_count', 0)} out-of-range coordinates",
             cr.get('out_of_range_count', 0), locations=cr.get('sample_indices'))
 
+    # Per-feature geometry quality (geolint.core.geom_quality)
+    gq = _sub(report, 'checks', 'geometry_quality')
+    for gq_id in ('spikes', 'sharp_angles', 'short_segments', 'tiny_parts', 'small_holes',
+                  'self_touching_rings', 'excess_precision', 'z_values'):
+        res = _sub(gq, gq_id)
+        add(gq_id, res.get('message', f"{res.get('count', 0)} {gq_id}"), res.get('count', 0),
+            locations=res.get('sample_indices'))
+    zv = _sub(gq, 'z_values')
+    if config.severity('z_values') != 'off':
+        if zv.get('all_zero_z'):
+            add('z_values', "all Z values are 0 (3D data that carries no height)",
+                zv.get('features_3d', 1) or 1, fingerprint='z_values.all_zero', severity='info')
+        if zv.get('m_present'):
+            add('z_values', f"M (measure) values present ({zv.get('m_source')}"
+                + (f": {zv.get('source_geometry_type')}" if zv.get('source_geometry_type') else '')
+                + "); M is not preserved when GeoLint reads or exports the data", 1,
+                fingerprint='z_values.m_present', severity='info')
+    # CRS diagnostics
+    crs_group = _sub(report, 'checks', 'crs')
+    ax = _sub(crs_group, 'axis_order_swapped')
+    if ax.get('applicable') and ax.get('swapped'):
+        add('axis_order_swapped',
+            f"coordinates appear to be stored as lat/lon instead of lon/lat "
+            f"(confidence {ax.get('confidence', 0):.2f}); fix with 'geolint fix --swap-axes'",
+            1, locations=ax.get('sample_indices'))
+    um = _sub(crs_group, 'crs_unit_mismatch')
+    if um.get('applicable') and um.get('mismatch'):
+        add('crs_unit_mismatch',
+            f"coordinates look like {um.get('suspected_unit')} but the CRS unit is "
+            f"{um.get('crs_unit')} (confidence {um.get('confidence', 0):.2f})", 1)
+    em = _sub(crs_group, 'crs_extent_mismatch')
+    if em.get('applicable') and em.get('outside_count'):
+        msg = (f"{em.get('outside_count')} features fall outside the area of use of "
+               f"{em.get('crs_name')}")
+        if em.get('likely_cause'):
+            msg += f" (likely caused by {em['likely_cause']})"
+        suggested = [f"EPSG:{s.get('epsg')}" for s in (em.get('suggested_crs') or [])
+                     if s.get('epsg')]
+        if suggested:
+            msg += f"; candidate CRS: {', '.join(suggested[:3])}"
+        add('crs_extent_mismatch', msg, em.get('outside_count'),
+            locations=em.get('sample_indices'))
+
     # Data contract violations
     if config.severity('contract') != 'off':
         for v in report.get('contract', []) or []:
             cid = f"contract.{v.get('rule')}.{v.get('column') or '-'}"
             add(cid, v.get('message', 'contract violation'), v.get('count', 1) or 1,
                 locations=v.get('sample'), fingerprint=cid,
-                severity=config.severity('contract'))
+                severity=v.get('severity') or config.severity('contract'))
 
     # Conformance profile failures (use the profile's own per-check severity).
     if config.severity('conformance') != 'off':
@@ -141,6 +206,36 @@ def collect_findings(report: Dict, config: Optional[Config] = None) -> List[Dict
                 cid = f"conformance.{res.get('check_id')}"
                 add(cid, f"{res.get('title')}: {res.get('message')}", res.get('violation_count', 1) or 1,
                     locations=res.get('sample'), fingerprint=cid, severity=res.get('severity', 'error'))
+
+    # Raster checks (geolint raster validate): one finding per failed result.
+    # Results carry their resolved severity and a per-file fingerprint.
+    raster = report.get('raster') or {}
+    raster_results = [r for fr in (raster.get('files') or []) for r in (fr.get('checks') or [])]
+    raster_results += list((raster.get('consistency') or {}).get('checks') or [])
+    for res in raster_results:
+        if res.get('status') != 'fail':
+            continue
+        cid = res.get('check_id', 'raster')
+        sev = res.get('severity') or config.severity(cid)
+        if sev == 'off':
+            continue
+        finding = _finding(cid, sev, res.get('message', cid), res.get('count', 1) or 1,
+                           res.get('fingerprint') or cid)
+        finding['file'] = res.get('file')
+        findings.append(finding)
+    # Metadata / STAC / tile archive reports (geolint metadata check, geolint tiles).
+    # Each result carries its own severity; '<bucket>.<check_id>' in config overrides it.
+    for bucket in ('metadata', 'tiles'):
+        sec = report.get(bucket)
+        if not isinstance(sec, dict) or config.severity(bucket) == 'off':
+            continue
+        for res in (sec.get('checks', {}) or {}).values():
+            if res.get('status') in ('fail', 'error'):
+                cid = f"{bucket}.{res.get('check_id')}"
+                sev = config.severities.get(cid, res.get('severity', 'error'))
+                locs = [i for i in (res.get('sample') or []) if isinstance(i, int)]
+                add(cid, f"{res.get('title')}: {res.get('message')}", res.get('violation_count', 1) or 1,
+                    locations=locs, fingerprint=cid, severity=sev)
 
     return findings
 
