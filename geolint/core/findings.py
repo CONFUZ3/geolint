@@ -125,6 +125,24 @@ def collect_findings(report: Dict, config: Optional[Config] = None) -> List[Dict
         add('coordinate_range', f"{cr.get('out_of_range_count', 0)} out-of-range coordinates",
             cr.get('out_of_range_count', 0), locations=cr.get('sample_indices'))
 
+    # Per-feature geometry quality (geolint.core.geom_quality)
+    gq = _sub(report, 'checks', 'geometry_quality')
+    for gq_id in ('spikes', 'sharp_angles', 'short_segments', 'tiny_parts', 'small_holes',
+                  'self_touching_rings', 'excess_precision', 'z_values'):
+        res = _sub(gq, gq_id)
+        add(gq_id, res.get('message', f"{res.get('count', 0)} {gq_id}"), res.get('count', 0),
+            locations=res.get('sample_indices'))
+    zv = _sub(gq, 'z_values')
+    if config.severity('z_values') != 'off':
+        if zv.get('all_zero_z'):
+            add('z_values', "all Z values are 0 (3D data that carries no height)",
+                zv.get('features_3d', 1) or 1, fingerprint='z_values.all_zero', severity='info')
+        if zv.get('m_present'):
+            add('z_values', f"M (measure) values present ({zv.get('m_source')}"
+                + (f": {zv.get('source_geometry_type')}" if zv.get('source_geometry_type') else '')
+                + "); M is not preserved when GeoLint reads or exports the data", 1,
+                fingerprint='z_values.m_present', severity='info')
+
     # Data contract violations
     if config.severity('contract') != 'off':
         for v in report.get('contract', []) or []:

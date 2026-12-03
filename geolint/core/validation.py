@@ -13,6 +13,7 @@ import geopandas as gpd
 import pandas as pd
 
 from geolint.core.checks import run_checks
+from geolint.core.geom_quality import annotate_source_geometry_type, quality_options_from_config
 
 
 _REMOTE_SCHEMES = ('s3://', 'gs://', 'http://', 'https://', '/vsi')
@@ -290,6 +291,7 @@ def _populate_report(report: Dict, gdf: gpd.GeoDataFrame, config=None) -> Dict:
             dangle_tolerance=config.threshold('dangle_tolerance', 0.0),
             sliver_area_tol=config.threshold('sliver_area_tol', 1e-12),
             sliver_length_tol=config.threshold('sliver_length_tol', 1e-12),
+            geometry_quality=quality_options_from_config(config),
         )
     else:
         checks = run_checks(gdf)
@@ -558,6 +560,8 @@ def run_validation(path: Union[str, Path], *, profile: str = None,
     try:
         # Load dataset
         gdf = load_dataset(source)
+        if not remote:
+            annotate_source_geometry_type(gdf, path_obj)  # detects M dropped on read
         report['validation']['loaded_successfully'] = True
         report['validation']['feature_count'] = len(gdf)
         report['validation']['column_count'] = len(gdf.columns)
