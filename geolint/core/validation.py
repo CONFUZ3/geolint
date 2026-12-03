@@ -17,6 +17,9 @@ from geolint.core.geom_quality import annotate_source_geometry_type, quality_opt
 
 
 _REMOTE_SCHEMES = ('s3://', 'gs://', 'http://', 'https://', '/vsi')
+# Database / OGC service sources (geolint.core.sources); never local paths.
+_REMOTE_SCHEMES += ('postgresql://', 'postgres://', 'postgresql+psycopg2://',
+                    'postgresql+psycopg://', 'WFS:', 'OAPIF:', 'wfs:', 'oapif:')
 
 
 def is_remote(path) -> bool:
@@ -51,7 +54,9 @@ def _load_remote(url: str) -> gpd.GeoDataFrame:
     return gpd.read_file(to_vsi_path(url))
 
 
-def load_dataset(path: Union[str, Path], encoding: str = None) -> gpd.GeoDataFrame:
+def load_dataset(path: Union[str, Path], encoding: str = None, *, layer: str = None,
+                 table: str = None, sql: str = None,
+                 max_features: int = None) -> gpd.GeoDataFrame:
     """
     Load a geospatial dataset from various formats.
 
@@ -59,12 +64,20 @@ def load_dataset(path: Union[str, Path], encoding: str = None) -> gpd.GeoDataFra
     - GeoPackage (.gpkg)
     - GeoJSON (.geojson)
     - Shapefile (.zip containing .shp/.shx/.dbf/.prj)
+    - FlatGeobuf, GML, GPX, DXF, MapInfo TAB, KML/KMZ, File Geodatabase
+      (.gdb directory or .gdb.zip), CSV (lon/lat or WKT column)
     - Remote URLs (s3://, gs://, http(s)://) via GDAL /vsi or pyarrow
+    - PostGIS (postgresql://...) and OGC services (WFS:, OAPIF:, or an
+      OGC API Features .../collections/X/items URL); see geolint.core.sources
 
     Args:
         path: Path or URL to the dataset
         encoding: Optional text encoding override for shapefile attributes
             (passed to pyogrio); ignored for other formats.
+        layer: Optional layer / WFS typename / OGC API collection to read
+        table: PostGIS ``schema.table`` (postgresql:// inputs only)
+        sql: PostGIS SELECT query (postgresql:// inputs only)
+        max_features: Safety cap on features read from a database/service
 
     Returns:
         GeoDataFrame containing the loaded data
@@ -73,6 +86,12 @@ def load_dataset(path: Union[str, Path], encoding: str = None) -> gpd.GeoDataFra
         ValueError: If file format is not supported
         FileNotFoundError: If a local file does not exist
     """
+    from geolint.core.sources import maybe_load_source
+    source_gdf = maybe_load_source(path, layer=layer, table=table, sql=sql,
+                                   max_features=max_features)
+    if source_gdf is not None:
+        return source_gdf
+
     if is_remote(path):
         return _load_remote(str(path))
 
@@ -83,6 +102,10 @@ def load_dataset(path: Union[str, Path], encoding: str = None) -> gpd.GeoDataFra
 
     # Handle different file formats
     suffix = path.suffix.lower()
+    from geolint.core.io import is_extended_input, read_vector_file
+    if is_extended_input(path) or (layer is not None
+                                   and suffix not in ('.zip', '.csv', '.parquet')):
+        return read_vector_file(path, layer=layer)
     if suffix == '.zip':
         return _load_shapefile_zip(path, encoding=encoding)
     elif suffix == '.shp' and encoding:
@@ -123,6 +146,13 @@ def _load_csv(csv_path: Path) -> gpd.GeoDataFrame:
     lat_col = next((lower_cols[c] for c in lat_candidates if c in lower_cols), None)
 
     if lon_col is None or lat_col is None:
+        # Fall back to a WKT geometry column (e.g. GDAL CSV GEOMETRY=AS_WKT).
+        from geolint.core.io import find_wkt_column, frame_from_wkt_csv
+        wkt_col = find_wkt_column(df.columns)
+        if wkt_col is not None:
+            prj = csv_path.with_suffix('.prj')
+            return frame_from_wkt_csv(df, wkt_col,
+                                      crs=prj.read_text() if prj.exists() else None)
         raise ValueError("No latitude/longitude columns found in CSV")
 
     geometry = gpd.points_from_xy(df[lon_col], df[lat_col])
@@ -148,6 +178,10 @@ def _load_shapefile_zip(zip_path: Path, encoding: str = None) -> gpd.GeoDataFram
         # Find the .shp file
         shp_files = list(temp_path.glob("*.shp"))
         if not shp_files:
+            # A zipped File Geodatabase (not named *.gdb.zip) is read too.
+            gdb_dirs = [p for p in temp_path.rglob("*.gdb") if p.is_dir()]
+            if gdb_dirs:
+                return gpd.read_file(gdb_dirs[0])
             raise ValueError("No .shp file found in zip archive")
         
         # Load the shapefile
@@ -544,8 +578,8 @@ def run_multilayer_validation(
 
 def run_validation(path: Union[str, Path], *, profile: str = None,
                    config=None, encoding: str = None, workers: int = 1,
-                   sample: int = None,
-                   sample_seed: int = 0) -> Tuple[Dict, gpd.GeoDataFrame]:
+                   sample: int = None, sample_seed: int = 0,
+                   **load_options) -> Tuple[Dict, gpd.GeoDataFrame]:
     """
     Run comprehensive validation on a geospatial dataset.
 
@@ -564,6 +598,8 @@ def run_validation(path: Union[str, Path], *, profile: str = None,
             ``report['validation']['sample']`` and a warning says the results
             are sampled. The returned GeoDataFrame is the sample.
         sample_seed: Random seed for ``sample`` (reproducible by default).
+        **load_options: Passed to ``load_dataset`` (layer, table, sql,
+            max_features) for layered files, PostGIS and OGC sources.
 
     Returns:
         Tuple of (validation_report, loaded_geodataframe)
@@ -590,10 +626,18 @@ def run_validation(path: Union[str, Path], *, profile: str = None,
         'warnings': [],
         'errors': []
     }
+    load_options = {k: v for k, v in load_options.items() if v is not None}
+    if remote:
+        # Never leak database / service credentials into reports.
+        from geolint.core.sources import redact, source_display_name
+        report['file_path'] = redact(raw)
+        report['file_name'] = source_display_name(raw, **load_options)
 
     try:
         # Load dataset
-        gdf = load_dataset(source, encoding=encoding) if encoding else load_dataset(source)
+        gdf = load_dataset(source, encoding=encoding, **load_options)
+        from geolint.core.sources import LOAD_NOTES_ATTR
+        report['warnings'].extend(gdf.attrs.get(LOAD_NOTES_ATTR, []))
         if not remote:
             annotate_source_geometry_type(gdf, path_obj)  # detects M dropped on read
         report['validation']['loaded_successfully'] = True
@@ -657,7 +701,8 @@ def run_validation(path: Union[str, Path], *, profile: str = None,
 
     except (FileNotFoundError, ValueError, OSError) as e:
         report['validation']['loaded_successfully'] = False
-        report['errors'].append(f"Failed to load dataset: {str(e)}")
+        from geolint.core.sources import redact
+        report['errors'].append(f"Failed to load dataset: {redact(e)}")
         report['validation']['status'] = 'error'
         gdf = gpd.GeoDataFrame()  # Return empty GeoDataFrame on error
     # Let unexpected exceptions (e.g. AttributeError, TypeError) propagate

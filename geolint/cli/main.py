@@ -7,6 +7,7 @@ from geolint.core.batch import BatchProcessor
 from geolint.core.crs import get_crs_info, infer_crs
 from geolint.core.geometry import process_geometries
 from geolint.core.io import save_dataset, FORMAT_EXTENSIONS
+from geolint.core.io import SUPPORTED_OUTPUT_FORMATS, resolve_format
 from geolint.core.report import (
     generate_batch_report,
     generate_report,
@@ -79,6 +80,53 @@ def _multilayer_requested(args: argparse.Namespace, input_path: Path) -> bool:
         except Exception:
             return False
     return False
+
+
+def _load_options(args: argparse.Namespace) -> dict:
+    """Source options (--table/--sql/--source-layer/--max-features) for load_dataset."""
+    opts = {
+        "table": getattr(args, "table", None),
+        "sql": getattr(args, "sql", None),
+        "layer": getattr(args, "source_layer", None),
+        "max_features": getattr(args, "max_features", None),
+    }
+    return {k: v for k, v in opts.items() if v is not None}
+
+
+def _redact(text) -> str:
+    from geolint.core.sources import redact
+    return redact(text)
+
+
+def _add_source_args(parser: argparse.ArgumentParser) -> None:
+    """Options for PostGIS and OGC service inputs (and layered files)."""
+    parser.add_argument(
+        "--table",
+        default=None,
+        metavar="SCHEMA.NAME",
+        help="PostGIS table to read (postgresql:// input)",
+    )
+    parser.add_argument(
+        "--sql",
+        default=None,
+        metavar="QUERY",
+        help="PostGIS SELECT query to read (postgresql:// input)",
+    )
+    parser.add_argument(
+        "--source-layer",
+        default=None,
+        metavar="NAME",
+        help="Layer to read: WFS typename, OGC API collection, or a layer of a "
+             "multi-layer file (GPX, GDB, GPKG)",
+    )
+    parser.add_argument(
+        "--max-features",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Safety cap on features read from a database or web service "
+             "(default for WFS/OGC API: 100000; 0 disables the cap)",
+    )
 
 
 def _print_findings(findings: list, suppressed: int = 0) -> None:
@@ -249,7 +297,8 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         print(f"Error: input not found: {input_path}")
         return 1
 
-    if not remote and _multilayer_requested(args, input_path):
+    if (not remote and not getattr(args, "source_layer", None)
+            and _multilayer_requested(args, input_path)):
         return _cmd_validate_multilayer(args, input_path)
 
     try:
@@ -277,7 +326,8 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         source = args.input if remote else input_path
         enc_kw = {"encoding": args.encoding} if getattr(args, "encoding", None) else {}
         report, gdf = run_validation(source, profile=args.profile, config=config,
-                                     workers=workers, sample=sample, **enc_kw)
+                                     workers=workers, sample=sample, **enc_kw,
+                                     **_load_options(args))
         if exceptions_path is not None and report.get("validation", {}).get("status") != "error":
             apply_exceptions_to_report(report, gdf, exceptions_path, config)
         crs_info = get_crs_info(gdf) if (not gdf.empty and gdf.crs is not None) else None
@@ -319,7 +369,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         # CI-native outputs.
         if args.sarif:
             from geolint.core.sarif import to_sarif
-            sarif = to_sarif(findings, args.input)
+            sarif = to_sarif(findings, _redact(args.input))
             sarif_path = Path(args.sarif)
             sarif_path.parent.mkdir(parents=True, exist_ok=True)
             with open(sarif_path, "w", encoding="utf-8") as fh:
@@ -345,7 +395,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             return exit_code(findings, strict=args.strict)
         return 0
     except Exception as exc:
-        print(f"Validation failed: {exc}")
+        print(f"Validation failed: {_redact(exc)}")
         return 1
 
 
@@ -462,17 +512,26 @@ def _apply_repairs(gdf, geom_report: dict, args: argparse.Namespace):
 
 
 def _cmd_fix(args: argparse.Namespace) -> int:
+    from geolint.core.sources import is_postgis_uri
+    from geolint.core.validation import is_remote
+
+    remote = is_remote(args.input)
     input_path = Path(args.input)
-    if not input_path.exists():
+    if not remote and not input_path.exists():
         print(f"Error: input not found: {input_path}")
         return 1
     repair_error = _validate_repair_args(args)
     if repair_error:
         print(f"Error: {repair_error}")
         return 1
+    pg_output = is_postgis_uri(args.output)
+    if getattr(args, "output_table", None) and not pg_output:
+        print("Error: --output-table needs a postgresql:// output")
+        return 1
     try:
         enc_kw = {"encoding": args.encoding} if getattr(args, "encoding", None) else {}
-        report, gdf = run_validation(input_path, **enc_kw)
+        report, gdf = run_validation(args.input if remote else input_path,
+                                     **enc_kw, **_load_options(args))
         if gdf.empty and report.get("errors"):
             print(report["errors"][0])
             return 1
@@ -526,7 +585,16 @@ def _cmd_fix(args: argparse.Namespace) -> int:
         gdf, geom_report = _apply_repairs(gdf, geom_report, args)
 
         export_info = {}
-        out_path = save_dataset(gdf, args.output, args.format, export_info=export_info)
+        output_notes = []
+        if pg_output:
+            out_path = save_dataset(
+                gdf, args.output, notes=output_notes,
+                table=getattr(args, "output_table", None),
+                if_exists=getattr(args, "if_exists", "fail"),
+            )
+        else:
+            out_path = save_dataset(gdf, args.output, args.format, notes=output_notes,
+                                    export_info=export_info)
 
         full_report = generate_report(
             report,
@@ -538,16 +606,23 @@ def _cmd_fix(args: argparse.Namespace) -> int:
             full_report["shapefile_export"] = export_info
         if axis_report is not None:
             full_report["axis_swap"] = axis_report
+        full_report["output"] = {
+            "path": _redact(out_path),
+            "format": resolve_format(args.output, None if pg_output else args.format),
+            "notes": output_notes,
+        }
 
         if args.json:
             print(json.dumps(full_report, indent=2, default=str))
         else:
             print(f"Features written: {len(gdf)}")
-            print(f"Output path: {out_path}")
+            print(f"Output path: {_redact(out_path)}")
             if axis_report is not None:
                 print(f"Swapped x/y axes on {axis_report['swapped_features']} features")
             if transform_report and transform_report.get("transformation_used"):
                 print(f"Transformation: {_format_operation(transform_report['transformation_used'])}")
+            for note in output_notes:
+                print(f"Note: {note}")
             print("Geometry operations performed:")
             operations = geom_report.get("operations", [])
             if operations:
@@ -563,11 +638,28 @@ def _cmd_fix(args: argparse.Namespace) -> int:
 
         return 0
     except Exception as exc:
-        print(f"Fix failed: {exc}")
+        print(f"Fix failed: {_redact(exc)}")
         return 1
 
 
 def _cmd_info(args: argparse.Namespace) -> int:
+    if getattr(args, "list_formats", False):
+        from geolint.core.io import list_formats
+        formats = list_formats()
+        if args.json:
+            print(json.dumps(formats, indent=2))
+        else:
+            print("Input formats:")
+            for ext, desc in formats["input"].items():
+                print(f"  {ext:10s} {desc}")
+            print("Output formats (fix/batch -f):")
+            for name, desc in formats["output"].items():
+                print(f"  {name:10s} {desc}")
+            print("Data sources:")
+            for prefix, desc in formats["sources"].items():
+                print(f"  {prefix:34s} {desc}")
+        return 0
+
     if getattr(args, "list_profiles", False):
         from geolint.core.profiles import list_profiles
         profiles = list_profiles()
@@ -580,7 +672,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
         return 0
 
     if not args.input:
-        print("Error: input is required (or use --list-profiles)")
+        print("Error: input is required (or use --list-profiles / --list-formats)")
         return 1
 
     from geolint.core.validation import is_remote
@@ -607,7 +699,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
     source = args.input if remote else input_path
     try:
         enc_kw = {"encoding": args.encoding} if getattr(args, "encoding", None) else {}
-        report, gdf = run_validation(source, **enc_kw)
+        report, gdf = run_validation(source, **enc_kw, **_load_options(args))
         if gdf.empty and report.get("errors"):
             print(report["errors"][0])
             return 1
@@ -685,7 +777,7 @@ def _cmd_info(args: argparse.Namespace) -> int:
 
         return 0
     except Exception as exc:
-        print(f"Info failed: {exc}")
+        print(f"Info failed: {_redact(exc)}")
         return 1
 
 
@@ -1071,7 +1163,11 @@ def app() -> None:
     subparsers = parser.add_subparsers(dest="command", required=False)
 
     p_validate = subparsers.add_parser("validate", help="Validate a geospatial file")
-    p_validate.add_argument("input", help="Path to input file (.zip/.gpkg/.geojson)")
+    p_validate.add_argument(
+        "input",
+        help="Input file, postgresql:// URI, WFS:/OAPIF: service "
+             "(see 'geolint info --list-formats')",
+    )
     p_validate.add_argument("--report", help="Optional path to write text report")
     p_validate.add_argument(
         "--json",
@@ -1227,17 +1323,25 @@ def app() -> None:
         metavar="N",
         help="Check a spatially stratified random sample of N features (quick look)",
     )
+    _add_source_args(p_validate)
     p_validate.set_defaults(func=_cmd_validate)
 
     p_fix = subparsers.add_parser(
         "fix", help="Repair, transform, and export a single geospatial file"
     )
-    p_fix.add_argument("input", help="Path to input file (.zip/.gpkg/.geojson)")
-    p_fix.add_argument("--output", "-o", required=True, help="Path to output file")
+    p_fix.add_argument(
+        "input",
+        help="Input file, postgresql:// URI, WFS:/OAPIF: service "
+             "(see 'geolint info --list-formats')",
+    )
+    p_fix.add_argument(
+        "--output", "-o", required=True,
+        help="Path to output file, or a postgresql:// URI (with --output-table)",
+    )
     p_fix.add_argument(
         "--format",
         "-f",
-        choices=["gpkg", "geojson", "shp", "parquet"],
+        choices=sorted(SUPPORTED_OUTPUT_FORMATS),
         default=None,
         help="Output format (default: inferred from output extension)",
     )
@@ -1388,6 +1492,19 @@ def app() -> None:
         metavar="ENC",
         help="Text encoding override for shapefile attributes (e.g. UTF-8, CP1252)",
     )
+    _add_source_args(p_fix)
+    p_fix.add_argument(
+        "--output-table",
+        default=None,
+        metavar="SCHEMA.NAME",
+        help="Target table when --output is a postgresql:// URI",
+    )
+    p_fix.add_argument(
+        "--if-exists",
+        choices=["fail", "replace", "append"],
+        default="fail",
+        help="What to do when the PostGIS output table exists (default: fail)",
+    )
     p_fix.set_defaults(func=_cmd_fix)
 
     p_info = subparsers.add_parser(
@@ -1395,7 +1512,7 @@ def app() -> None:
     )
     p_info.add_argument(
         "input", nargs="?", default=None,
-        help="Path to input file (.zip/.gpkg/.geojson)",
+        help="Input file, postgresql:// URI, or WFS:/OAPIF: service",
     )
     p_info.add_argument(
         "--json",
@@ -1429,6 +1546,12 @@ def app() -> None:
         metavar="TARGET_CRS",
         help="List candidate datum transformations from the input CRS to TARGET_CRS",
     )
+    p_info.add_argument(
+        "--list-formats",
+        action="store_true",
+        help="List supported input/output formats and data sources and exit",
+    )
+    _add_source_args(p_info)
     p_info.set_defaults(func=_cmd_info)
 
     p_batch = subparsers.add_parser("batch", help="Batch process and export multiple files")
@@ -1458,7 +1581,7 @@ def app() -> None:
     p_batch.add_argument(
         "--format",
         "-f",
-        choices=["gpkg", "geojson", "shp", "parquet"],
+        choices=sorted(SUPPORTED_OUTPUT_FORMATS),
         default="gpkg",
         help="Output format (default: gpkg)",
     )

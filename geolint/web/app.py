@@ -353,7 +353,7 @@ def single_file_mode():
     st.markdown("## Step 1: Upload File & View Data")
     
     uploaded_files = file_uploader(
-        accept_types=['.zip', '.gpkg', '.geojson'],
+        accept_types=['.zip', '.gpkg', '.geojson', '.fgb', '.gml', '.gpx', '.dxf', '.kml', '.kmz'],
         max_files=1,
         help_text="Upload a single geospatial file for validation and processing"
     )
@@ -909,7 +909,7 @@ def batch_processing_mode():
     st.markdown("## Step 1: Upload Multiple Files")
     
     uploaded_files = file_uploader(
-        accept_types=['.zip', '.gpkg', '.geojson'],
+        accept_types=['.zip', '.gpkg', '.geojson', '.fgb', '.gml', '.gpx', '.dxf', '.kml', '.kmz'],
         max_files=10,
         help_text="Upload multiple geospatial files for batch processing"
     )
@@ -1158,7 +1158,8 @@ def multilayer_mode():
 
     uploaded = st.file_uploader(
         "Upload layers",
-        type=["zip", "gpkg", "geojson", "json", "kml", "parquet", "csv"],
+        type=["zip", "gpkg", "geojson", "json", "kml", "parquet", "csv",
+              "fgb", "gml", "gpx", "dxf", "kmz"],
         accept_multiple_files=True,
         key="multilayer_uploader",
     )
