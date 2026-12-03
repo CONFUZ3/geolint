@@ -51,6 +51,10 @@ DEFAULT_SEVERITIES: Dict[str, str] = {
     'contract': 'error',
     # conformance profile failures
     'conformance': 'error',
+    # metadata (ISO/FGDC/STAC) and tile archive checks; each result keeps its
+    # own severity, these buckets only switch a whole family 'off'
+    'metadata': 'error',
+    'tiles': 'error',
 }
 
 _VALID_SEVERITIES = {'error', 'warning', 'info', 'off'}

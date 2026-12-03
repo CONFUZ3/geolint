@@ -142,6 +142,20 @@ def collect_findings(report: Dict, config: Optional[Config] = None) -> List[Dict
                 add(cid, f"{res.get('title')}: {res.get('message')}", res.get('violation_count', 1) or 1,
                     locations=res.get('sample'), fingerprint=cid, severity=res.get('severity', 'error'))
 
+    # Metadata / STAC / tile archive reports (geolint metadata check, geolint tiles).
+    # Each result carries its own severity; '<bucket>.<check_id>' in config overrides it.
+    for bucket in ('metadata', 'tiles'):
+        sec = report.get(bucket)
+        if not isinstance(sec, dict) or config.severity(bucket) == 'off':
+            continue
+        for res in (sec.get('checks', {}) or {}).values():
+            if res.get('status') in ('fail', 'error'):
+                cid = f"{bucket}.{res.get('check_id')}"
+                sev = config.severities.get(cid, res.get('severity', 'error'))
+                locs = [i for i in (res.get('sample') or []) if isinstance(i, int)]
+                add(cid, f"{res.get('title')}: {res.get('message')}", res.get('violation_count', 1) or 1,
+                    locations=locs, fingerprint=cid, severity=sev)
+
     return findings
 
 
